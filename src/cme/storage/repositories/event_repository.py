@@ -237,6 +237,27 @@ class EventRepository(BaseRepository):
                 context=loads(row["context"], {}),
             )
 
+    def iter_lifecycle_scan(self) -> Iterator[tuple]:
+        """Stream (event_id, event_type, lifecycle_status, validation_status,
+        recorded_at) for every event - the exact projection gap rules need,
+        without assembling full models.
+
+        Gap detection is deterministic over store state; this scan is the
+        rule input layer (spec 6.6 'input fields'), so it must stay a
+        stable, documented shape.
+        """
+        for row in self._query_all(
+            "SELECT event_id, event_type, lifecycle_status, validation_status, "
+            "recorded_at FROM events ORDER BY event_id"
+        ):
+            yield (
+                row["event_id"],
+                row["event_type"],
+                row["lifecycle_status"],
+                row["validation_status"],
+                row["recorded_at"],
+            )
+
     def get_smas_entry(self, event_id: str) -> SmasEntry | None:
         """Single-event lightweight projection (index reconciliation undo).
 

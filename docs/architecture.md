@@ -1,4 +1,4 @@
-# CME 架构说明（P1 + P2）
+# CME 架构说明（P1–P4）
 
 ## 1. 分层结构
 
@@ -93,11 +93,26 @@
 - **主干顺序只有 `node_ids`**：reorder_trunk 只改顺序不改集合；任何边的语义都不得隐式覆盖主干相邻顺序（模型层强制，规格 3.4.8-9）。
 - **候选转化是显式工作流**（规格 4.7）：expand → unconfirmed 关系（附维度证据）→ 人工/Agent 确认 → confirmed → 才组织进路径。引擎层不提供任何"自动把 SMAS 候选写进路径结构"的捷径。
 
+### 3.8 Cognitive Gap Detector：规则化检测与缺口生命周期（P4）
+
+缺口检测是确定性规则引擎，不是 LLM 自由解读路径。分层与职责：
+
+- **规则注册表（`core/detection/rules.py`）**：四类 MVP 规则的完整元数据（ID / 版本 / 触发条件 / 输入 / 输出 / 正例 / 反例 / 边界行为 / 初始状态 / 确认问题）。规则与结果分离——规则升级 bump `rule_version`，同一存储在 1.0 与 1.1 下的结果差异可归因到规则变化，而非认知内容变化。
+- **检测器（`core/detection/detector.py`）**：纯函数式执行——`candidates(store, rules, window, now)` 输出冻结的 `GapCandidate` 列表（key 三元组 = rule_id + rule_version + trigger_signature）。无写入，`now` 由调用方注入；同输入必同输出（可复现性是规格 6.6 的硬要求）。
+- **服务层（`GapService`）**：候选持久化 + 生命周期状态机 + `recheck` 对账（created / still_present / auto_resolved）。auto-resolve 只处理**当前规则版本**产生的记录——旧版本的记录不会被本次运行误判为"触发条件已消失"，规则升级的审计线索完整。
+- **存储（`gaps` 表）**：`UNIQUE (rule_id, rule_version, trigger_signature)` 是去重契约的数据库兜底——同一规则版本内一个触发条件永远只有一个 gap 记录（含 dismissed/resolved），人类决定因此永不复活。
+
+关键语义决策：
+
+- **缺口状态 ≠ 事实状态**：confirm / dismiss / defer / resolve 只改 gap 自己的记录，指向的事件、关系、路径版本一律不动。检测到矛盾只说明"存在待处理的冲突记录"，不说明谁对谁错。
+- **gap 处理的闭环**：Unresolved Question → Agent 用 `confirmation_question` 追问 → 用户新判断存为普通 CognitiveEvent → 用户/Agent **显式**建 responds_to 关系（或更新路径版本）→ 重检显示 `auto_resolved`。缺口处理能产生新认知，但记忆的一切变化都经既有写路径发生。
+- **时间窗是参数不是常量**：GAP-004 的验证窗口由调用方传入（`assumption_window_days`），不硬编码——不同 Agent、不同复盘节奏可以有不同配置。
+- **规则边界由实现保证并由测试锁定**：GAP-001 的元数据声明 superseded 决策不触发，检测器对事件 lifecycle 显式过滤；GAP-003 未确认的 contradicts 只产生 `suggested`——立场差异本身尚待验证，先按候选处理。
+
 ## 4. 后续阶段预留的扩展点
 
 | 预留 | 位置 |
 | --- | --- |
-| 缺口对象（P4） | `gap_` 前缀已预留；Gap Detector 规则可复用 SMAS 候选生成做输入 |
 | 情境对象（P2/P4） | `ctx_` 前缀已在 ID 规范中预留 |
 | 导入批次（P5.4） | `imp_` 前缀已预留；导入后调用 `smas.rebuild()` 即可同步索引；`schema_version`（PRAGMA user_version）为后续迁移做准备 |
 | 索引性能（P2+） | MVP 全量重建已满足 10k 规模（见 README 基准）；更大规模可考虑 WAL + 批量事务写、posting list 持久化镜像加速启动 |

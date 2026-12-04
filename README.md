@@ -9,7 +9,7 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 - **认知事件是记忆的事实**——事件一经创建，原始内容不可篡改；修正必须通过新事件显式取代旧事件（supersedes），历史永远可追溯。
 - **路径是认知的组织**——同一批事件可以在不同路径中以不同顺序、不同解释被组织，且路径的每次结构变更都保存为不可变的版本快照。
 - **关联空间是发现的机制**（P2，SMAS）——通过多维度锚点（领域/角色/场景/主题/认知类型…）定位与关联事件，能发现单一维度检索发现不了的跨维度关联；但候选关系必须经过确认才能成为事实。
-- **缺口检测是质量检查**（P4，Gap Detector）——用可复现的规则发现记忆中的断链、未解问题和矛盾。
+- **缺口检测是质量检查**（P4，Gap Detector）——用可复现的确定性规则发现记忆中的断链、未解问题、矛盾和未验证假设；缺口有自己的生命周期，处理缺口产生的新认知会以普通事件回流进记忆。
 
 ## 当前状态
 
@@ -18,7 +18,7 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 | **P1** | 核心数据模型 + SQLite Repository + 服务层 | ✅ 已完成 |
 | **P2** | SMAS 多维稀疏关联空间 | ✅ 已完成 |
 | **P3** | Logical Chain Engine（路径编排/分支/汇聚/拆分/合并/版本演进） | ✅ 已完成 |
-| P4 | Cognitive Gap Detector | 计划中 |
+| **P4** | Cognitive Gap Detector（规则化缺口检测/生命周期/重检差异） | ✅ 已完成 |
 | P5 | CLI / HTTP API / MCP Server / 导入导出 | 计划中 |
 | P6 | Agent Skill + 端到端闭环 | 计划中 |
 
@@ -27,6 +27,8 @@ P1 交付：锚点、认知事件、事件关系、路径、路径节点、路�
 P2 交付：SMAS 运行时 posting list 索引（维度 = `anchor:<type>` / `event_type` / `source_type` / `context:<key>`）；AND/OR/NOT 集合运算与命中维度统计；两阶段查询（候选生成 → 时间/生命周期/情境过滤排序）；`expand` 跨维度候选关联扩展；SQLite → 运行时索引的完整重建（增量维护与重建可证明等价）；rollback-only 事务语义与索引同步回滚。
 
 P3 交付：Logical Chain Engine 编排层——`create_path_from_events`（从事件组织逻辑链）、`append_events` / `reorder_trunk` / `add_supplement_events`（主干与补充节点编排）、`add_path_edges` / `remove_path_edges`（路径内关系边）、`split_path`（分支成熟为独立路径）/ `merge_paths`（线索汇聚）；全部操作落为新的不可变版本快照，版本历史可完整回溯认知演进；端到端验证「SMAS 发现候选 → 确认 → 组织成认知演进路径」工作流（判断 → 实践修正 → 沉淀方法，跨主题跨场景）。
+
+P4 交付：Cognitive Gap Detector——四类 MVP 缺口的确定性规则引擎（missing_link / unresolved_question / contradiction / unverified_assumption），每条规则携带完整元数据（ID/版本/触发条件/输入/输出/正反例/边界）；检测器纯函数式、可复现（同存储+同规则版本+同参数 ⇒ 同结果），每条 gap 携带来源证据与可向用户提出的确认问题；缺口生命周期独立于事实状态（confirm/dismiss/defer/resolve，终态在规则版本内不复活）；`recheck` 增量对账（created / still_present / auto_resolved），auto-resolve 只作用于当前规则版本的记录；处理缺口产生的新认知以普通事件存储，建关系/改路径仍是显式决策——检测引擎因此参与认知的持续演进闭环。
 
 ## 安装
 
@@ -98,9 +100,11 @@ engine.close()
 
 ```bash
 pip install -e ".[dev]"
-pytest                                  # 全部测试（144 项）
+pytest                                  # 全部测试（241 项）
 pytest tests/integration/test_acceptance.py            # P1 验收标准（六条）
 pytest tests/integration/test_smas_expand.py           # P2 核心价值：跨维度关联发现
+pytest tests/integration/test_chain_workflow.py        # P3 核心价值：认知演进路径工作流
+pytest tests/integration/test_gap_workflow.py          # P4 核心价值：缺口→追问→新认知→重检闭环
 ```
 
 ## P2 规模基准（12,000 事件，规格 14）
@@ -118,6 +122,17 @@ pytest tests/integration/test_smas_expand.py           # P2 核心价值：跨�
 
 哈希入口查找是平均 O(1)，但查询总成本由集合交并的实际命中规模决定；SMAS 不宣称整体查询 O(1)（规格 14.3）。
 
+## P4 检测基准（2,400 事件 / 100 路径 / 500 关系）
+
+| 指标 | 结果（云沙箱） |
+| --- | --- |
+| 首次 recheck（全量检测 + 880 条 gap 写入） | ~3.7s（写入为主） |
+| 二次 recheck（880 条对账，零写入） | ~46ms |
+| 命中精度 | 四规则 80/400/100/300，零误报零漏报 |
+| 峰值内存 | ~40 MB |
+
+定时/按需复盘场景（重检为主）的耗时是毫秒级；首次大批量建库由写入主导，与 P2 批量写基准同量级。
+
 ## 项目结构
 
 ```
@@ -132,17 +147,22 @@ src/cme/
 │   │   ├── path.py            #   路径（注册表）
 │   │   ├── path_node.py       #   路径节点（事件引用）
 │   │   ├── path_version.py    #   路径版本快照 + 关系边
+│   │   ├── gap.py             #   认知缺口（P4）
 │   │   └── ids.py             #   ID 前缀 + ULID 生成
 │   ├── smas/                  # 稀疏多维关联空间（P2）
 │   │   ├── dimensions.py      #   维度提取（离散语义维度 + 结构化情境）
 │   │   ├── posting.py         #   运行时 posting list 索引
 │   │   ├── query.py           #   SmasQuery / SmasHit / SmasResult
 │   │   └── service.py         #   查询、候选扩展、重建
+│   ├── detection/             # 缺口检测引擎（P4）
+│   │   ├── rules.py           #   规则注册表（元数据即数据，规格 6.6）
+│   │   └── detector.py        #   确定性检测器（纯函数式执行）
 │   └── services/              # 业务规则（唯一写入口）
 │       ├── anchor_service.py
 │       ├── event_service.py   #   写成功后增量维护 SMAS 索引
 │       ├── relation_service.py
-│       └── path_service.py
+│       ├── path_service.py
+│       └── gap_service.py      #   缺口生命周期 + recheck 对账
 └── storage/
     ├── sqlite/                # 连接封装 + DDL
     └── repositories/          # 持久化（SQL 全部在这里）

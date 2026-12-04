@@ -1,4 +1,4 @@
-# CME 服务 API（P1 + P2，Python 内部接口）
+# CME 服务 API（P1–P4，Python 内部接口）
 
 对外接口是 `CognitiveMemoryEngine` 门面及其五个服务（P2 起含 SMAS）。P5 的 CLI、HTTP API、MCP Server **必须**通过这些服务实现，不得各自实现业务规则（规格 7.3、15.2-11）。
 
@@ -148,3 +148,34 @@ SQLite 是唯一事实存储，内存 posting list 随时可丢弃、可重建�
 | `merge_paths(source_path_id, *, into_path_id)` | 事件级合并：把 source 主干事件接续到 target 主干尾部。已在 target 当前结构中的事件跳过；事件是 target 的成员但当前未被引用（如被拆出过）则**复用已有节点**重新引用；全新事件才建新节点。source 路径不被修改，双方历史完整保留 |
 
 **候选转化纪律（规格 4.7）**：SMAS `expand` 产出的候选必须经 `relations.create_relation(..., confirmation_status=UNCONFIRMED, evidence=[维度证据])` → 人工/Agent 判断 → `update_relation(confirmation_status=CONFIRMED)` 之后，才由编排层组织进路径。系统不自动把候选提升为已确认关系，也不会代替用户做判断。
+
+## GapService — `engine.gaps`（P4）
+
+缺口检测是**有规则、有证据、有状态、有确认机制**的确定性引擎：不对路径做 LLM 自由解读，而是对存储状态执行注册规则（`cme.core.detection.rules.RULES`），产出带来源证据的候选，由服务层持久化并管理生命周期（规格第 6 章）。
+
+| 方法 | 说明 |
+| --- | --- |
+| `recheck(*, assumption_window_days=30, now=None)` | 执行全部规则并与已存 gap 对账：新触发 → `created`；触发仍在 → `still_present`；触发消失 → `auto_resolved`（自动落 resolved + `auto:` 说明）。`dismissed`/`resolved` 在同一规则版本内永不复活；**非当前规则版本的记录不参与对账**（规则升级差异可归因）。返回 `DetectionReport`（含 `rule_set` 规则集溯源、`total_open`） |
+| `get_gap(gap_id)` / `list_gaps(*, status=None, gap_type=None)` | 读取与筛选 |
+| `confirm(gap_id, *, annotation=None)` | 用户确认缺口真实、值得处理 |
+| `dismiss(gap_id, *, annotation=None)` | 用户驳回——终态，本规则版本内重检不复活 |
+| `defer(gap_id, *, annotation=None)` | 暂缓——保持打开，重检仍计入 `still_present` |
+| `resolve(gap_id, *, resolution_event_ids=None, note=None)` | 显式解决；可链接处理缺口时产生的新认知事件（ids 校验存在性 → `ReferenceIntegrityError`；仅作可追溯性链接，**不自动建立任何关系**） |
+| `annotate(gap_id, annotation)` | 追加备注，不改状态（空串 → `CMEValidationError`） |
+
+**状态机**：`detected`/`suggested` → confirmed / dismissed / deferred / resolved；`confirmed`/`deferred` → dismissed / deferred / resolved 互转；`dismissed`/`resolved` 为终态（非法转移 → `ConstraintViolationError`）。
+
+**四类规则（MVP，rule_version=1.0）**：
+
+| 规则 | 触发条件（确定性、结构性） | 初始状态 |
+| --- | --- | --- |
+| GAP-001 missing_link | 路径当前版本主干上的 decision/action 节点，在本版本结构内既无 logical_support 边指向它，也无同版本引用事件的 confirmed supports/refines 关系；superseded 事件不触发 | detected |
+| GAP-002 unresolved_question | active question 无 confirmed responds_to 关系指向它；unconfirmed 回应不关闭缺口 | detected |
+| GAP-003 contradiction | contradicts 关系两端事件均 active；confirmed → detected，unconfirmed → suggested（立场差异本身尚待验证） | detected / suggested |
+| GAP-004 unverified_assumption | active assumption/judgment 的 validation_status 为 unverified/null，超过可配置验证窗口（`assumption_window_days`，按 recorded_at），且无来自 feedback 事件的 confirmed supports/responds_to | detected |
+
+**边界纪律**：
+
+- 每条 gap 携带 `rule_id` + `rule_version` + `trigger_signature`（去重键，数据库 UNIQUE 兜底）、来源字段（`source_event_ids`/路径/关系依据）、`evidence`（说明查了什么、没查到什么）与 `confirmation_question`（Agent 可直接拿去问用户的问题）。
+- **缺口状态 ≠ 事实状态**：处理 gap 的任何操作都不修改它指向的事件、关系或路径版本。发现矛盾不等于知道谁对谁错。
+- 处理缺口产生的新认知（回答、理由、反馈）以普通 CognitiveEvent 存储；建关系、更新路径版本是**显式独立决策**；之后重检通过 `auto_resolved` 呈现差异——检测引擎因此参与认知的持续演进，而不只是检查工具。

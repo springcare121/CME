@@ -10,6 +10,8 @@ associative space is a discovery mechanism, and gap detection is a
 quality check.
 """
 
+from cme.core.detection import RULES, GapDetector, RuleInfo, rule_set_summary
+from cme.core.models.gap import CognitiveGap, DetectionReport, GapStatus, GapType
 from cme.core.smas import (
     PostingListIndex,
     SmasExpansion,
@@ -22,7 +24,15 @@ from cme.engine import CognitiveMemoryEngine
 
 __all__ = [
     "CognitiveMemoryEngine",
+    "CognitiveGap",
+    "DetectionReport",
+    "GapDetector",
+    "GapStatus",
+    "GapType",
     "PostingListIndex",
+    "RULES",
+    "RuleInfo",
+    "rule_set_summary",
     "SmasQuery",
     "SmasHit",
     "SmasResult",

@@ -10,6 +10,13 @@ from cme.core.models.event import (
     Stance,
     ValidationStatus,
 )
+from cme.core.models.gap import (
+    ACTIVE_GAP_STATUSES,
+    CognitiveGap,
+    DetectionReport,
+    GapStatus,
+    GapType,
+)
 from cme.core.models.event_relation import (
     ConfirmationStatus,
     EventRelation,
@@ -22,12 +29,16 @@ from cme.core.models.path_version import PathEdge, PathEdgeRelation, PathVersion
 from cme.core.models.ids import IDPrefix, generate_ulid, is_valid_id, new_id, validate_id
 
 __all__ = [
+    "ACTIVE_GAP_STATUSES",
     "AnchorStatus",
     "AnchorType",
-    "ConfirmationStatus",
     "CognitiveEvent",
+    "CognitiveGap",
+    "DetectionReport",
     "EventRelation",
     "EventType",
+    "GapStatus",
+    "GapType",
     "GlobalAnchor",
     "IDPrefix",
     "LifecycleStatus",

@@ -39,6 +39,11 @@ class PathRepository(BaseRepository):
             raise NotFoundError("LogicalPath", path_id)
         return path
 
+    def list_all(self) -> list[LogicalPath]:
+        """All paths, stable order (gap detection iterates the registry)."""
+        rows = self._query_all("SELECT * FROM paths ORDER BY path_id")
+        return [self._to_model(row) for row in rows]
+
     def update(self, path: LogicalPath) -> None:
         self._execute(
             """

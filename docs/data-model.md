@@ -161,3 +161,24 @@ SMAS（稀疏多维关联空间）**不拥有任何持久化结构**：
 - SQLite 中的 `events` / `event_anchors` 表是维度数据的唯一事实来源。锚点类型（不可变）、`event_type`、`source_type`、context 中可归一化为离散标识符的键值对，构成运行时维度。
 - posting list 索引是纯内存结构（`PostingListIndex`），随引擎启动由 `SmasService.rebuild()` 从 SQLite 全量重建，运行中由事件服务写入钩子增量维护；两条路径产出的索引完全一致（测试以快照相等断言）。
 - `lifecycle_status`、时间戳**不是**维度：前者可变（改状态必须立即影响过滤结果），后者高基数（核心约束 8）。二者在查询第二阶段直接作用于权威存储中的值。
+
+## 9. CognitiveGap（认知缺口，P4，规格 6）
+
+缺口 = 确定性规则对存储状态的**结构性发现**，不是关于世界、也不是关于记忆主人的事实：decision 无记录理由只说明"记忆缺少可追溯依据"，不说明"此人当时没有理由"。
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `gap_id` | `gap_*` ULID | 主键 |
+| `gap_type` | enum | missing_link / unresolved_question / contradiction / unverified_assumption（规格 6.2 四类 MVP，DB CHECK 四值） |
+| `rule_id` + `rule_version` + `trigger_signature` | 三元组 | 溯源与去重键。`UNIQUE (rule_id, rule_version, trigger_signature)`：同一规则版本内一个触发条件永远只有一个 gap 记录（含 dismissed/resolved），重检不复活人类决定；规则升级产生新键，旧记录原样保留，差异可归因到规则变化 |
+| `status` | enum | detected / suggested / confirmed / dismissed / deferred / resolved（规格 6.4 四态 + P4 扩展 deferred / resolved）。DB CHECK 六值；resolved 必须有 `resolved_at` |
+| `source_event_ids` / `source_path_id` / `source_path_version` / `source_relation_id` | 来源 | 触发所指向的记忆对象（缺口必须有来源证据）；`source_path_id` 有外键约束 |
+| `missing_item` | text | 缺的是什么：reason_or_judgment / answer / contradiction_resolution / verification |
+| `evidence` | JSON list | 触发依据：查了什么、没查到什么——不是自由解读 |
+| `confirmation_question` | text | 由规则确定性生成的确认问题，Agent 可直接向用户提出 |
+| `annotation` / `resolution_event_ids` / `resolution_note` | 处理留痕 | 追加式备注；处理缺口时产生的新认知事件（仅可追溯链接，不自动建关系）；解决说明 |
+| `detected_at` / `resolved_at` / `created_at` / `updated_at` | 时间 | 标准四时间戳 |
+
+**生命周期状态机**：detected/suggested → confirmed / dismissed / deferred / resolved；confirmed/deferred 可互转并通向 dismissed / resolved；dismissed、resolved 为终态（同一规则版本内）。
+
+**与来源对象的关系**：gap 对它指向的事件/关系/路径**只读**。处理缺口产生的新认知走普通事件写路径；建立关系、更新路径版本是显式独立决策。`recheck` 把触发消失的 active gap 自动标记 resolved（附 `auto:` 说明），仅限当前规则版本范围内。

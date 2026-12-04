@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from cme.core.detection import GapDetector
 from cme.core.services.anchor_service import AnchorService
 from cme.core.services.event_service import EventService
+from cme.core.services.gap_service import GapService
 from cme.core.services.path_service import PathService
 from cme.core.services.relation_service import RelationService
 from cme.core.smas import PostingListIndex, SmasService
@@ -22,6 +24,7 @@ from cme.storage.repositories import (
     AnchorRepository,
     EventRelationRepository,
     EventRepository,
+    GapRepository,
     PathNodeRepository,
     PathRepository,
     PathVersionRepository,
@@ -61,6 +64,15 @@ class CognitiveMemoryEngine:
         self.paths: PathService = PathService(
             path_repo, node_repo, version_repo, event_repo, anchor_repo
         )
+        gap_repo = GapRepository(self._db)
+        detector = GapDetector(
+            events=event_repo,
+            relations=relation_repo,
+            paths=path_repo,
+            versions=version_repo,
+            nodes=node_repo,
+        )
+        self.gaps: GapService = GapService(gap_repo, detector, event_repo)
 
         # The runtime index is a cache over the persistent facts: rebuild
         # it from SQLite so a freshly opened engine is immediately queryable.

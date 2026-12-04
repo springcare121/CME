@@ -35,7 +35,7 @@ Design notes:
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA: tuple[str, ...] = (
     """
@@ -149,6 +149,37 @@ _SCHEMA: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_path_versions_path ON path_versions (path_id)",
+    """
+    CREATE TABLE IF NOT EXISTS gaps (
+        gap_id TEXT PRIMARY KEY,
+        gap_type TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        rule_version TEXT NOT NULL,
+        trigger_signature TEXT NOT NULL,
+        status TEXT NOT NULL,
+        source_event_ids TEXT NOT NULL DEFAULT '[]',
+        source_path_id TEXT REFERENCES paths (path_id),
+        source_path_version INTEGER,
+        source_relation_id TEXT,
+        missing_item TEXT,
+        evidence TEXT NOT NULL DEFAULT '[]',
+        confirmation_question TEXT,
+        annotation TEXT,
+        resolution_event_ids TEXT NOT NULL DEFAULT '[]',
+        resolution_note TEXT,
+        detected_at TEXT NOT NULL,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (rule_id, rule_version, trigger_signature),
+        CHECK (gap_type IN ('missing_link', 'unresolved_question',
+                             'contradiction', 'unverified_assumption')),
+        CHECK (status IN ('detected', 'suggested', 'confirmed',
+                          'dismissed', 'deferred', 'resolved')),
+        CHECK (status <> 'resolved' OR resolved_at IS NOT NULL)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_gaps_status ON gaps (status)",
 )
 
 
