@@ -132,3 +132,19 @@ SQLite 是唯一事实存储，内存 posting list 随时可丢弃、可重建�
 | `get_version(path_id, version)` / `get_current_version(path_id)` / `list_versions(path_id)` | 读取快照与历史。尚无快照时 `get_current_version` → `NotFoundError` |
 
 > P3 的分支、汇聚、重排、拆分等高层操作都基于 `add_version` 构建，不改变快照不可变性。
+
+### 编排层（P3，规格 5.1/5.3）
+
+每个方法都遵循规格 5.3 的修改纪律：读取当前版本 → 构造候选结构 → 校验 → 落为**新的不可变快照**（旧版本永不原地修改），注册表推进与快照写入在 `add_version` 的单事务内完成。
+
+| 方法 | 说明 |
+| --- | --- |
+| `create_path_from_events(*, name, event_ids, annotations=None, description=None, path_id=None)` | 从已有事件组织一条逻辑链：建路径 + 逐事件建节点 + 版本 1 快照。等价于 create_path + create_node(...) + add_version |
+| `append_events(path_id, *, event_ids, annotations=None)` | 在当前主干**尾部**追加事件（新版本）。同事件重复进入需不同 `chain_annotation` |
+| `reorder_trunk(path_id, *, node_ids)` | 重排主干顺序（节点集合必须与当前主干完全一致，否则 `ConstraintViolationError`）。补充节点与边原样继承 |
+| `add_supplement_events(path_id, *, event_ids, annotations=None)` | 添加补充节点（进入版本但不进主干），作为 branches/converges 等边的端点 |
+| `add_path_edges(path_id, *, edges)` / `remove_path_edges(path_id, *, edge_ids)` | 在当前版本上增删补充关系边；边不可重复主干相邻顺序（模型层拒绝） |
+| `split_path(path_id, *, node_ids, name, description=None)` | 把主干中的一组节点拆出为**新独立路径**：事件按原顺序在新路径重新引用（节点不跨路径，事件跨路径复用）；原路径新版本移除这些节点，端点触及被拆节点的边一并移除（边不跨路径，规格 5.4）；两条路径的联系是共享事件而非跨路径边。返回 `(新路径, 原路径新版本, 新路径当前版本)` |
+| `merge_paths(source_path_id, *, into_path_id)` | 事件级合并：把 source 主干事件接续到 target 主干尾部。已在 target 当前结构中的事件跳过；事件是 target 的成员但当前未被引用（如被拆出过）则**复用已有节点**重新引用；全新事件才建新节点。source 路径不被修改，双方历史完整保留 |
+
+**候选转化纪律（规格 4.7）**：SMAS `expand` 产出的候选必须经 `relations.create_relation(..., confirmation_status=UNCONFIRMED, evidence=[维度证据])` → 人工/Agent 判断 → `update_relation(confirmation_status=CONFIRMED)` 之后，才由编排层组织进路径。系统不自动把候选提升为已确认关系，也不会代替用户做判断。

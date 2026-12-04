@@ -17,14 +17,16 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 | --- | --- | --- |
 | **P1** | 核心数据模型 + SQLite Repository + 服务层 | ✅ 已完成 |
 | **P2** | SMAS 多维稀疏关联空间 | ✅ 已完成 |
-| P3 | Logical Chain Engine（路径 CRUD/分支/汇聚/历史） | 计划中 |
+| **P3** | Logical Chain Engine（路径编排/分支/汇聚/拆分/合并/版本演进） | ✅ 已完成 |
 | P4 | Cognitive Gap Detector | 计划中 |
 | P5 | CLI / HTTP API / MCP Server / 导入导出 | 计划中 |
 | P6 | Agent Skill + 端到端闭环 | 计划中 |
 
 P1 交付：锚点、认知事件、事件关系、路径、路径节点、路径版本六个核心对象；完整数据校验层；SQLite 持久化（外键 + 部分唯一索引 + CHECK 双层约束）；服务层门面 `CognitiveMemoryEngine`。
 
-P2 交付：SMAS 运行时 posting list 索引（维度 = `anchor:<type>` / `event_type` / `source_type` / `context:<key>`）；AND/OR/NOT 集合运算与命中维度统计；两阶段查询（候选生成 → 时间/生命周期/情境过滤排序）；`expand` 跨维度候选关联扩展；SQLite → 运行时索引的完整重建（增量维护与重建可证明等价）。
+P2 交付：SMAS 运行时 posting list 索引（维度 = `anchor:<type>` / `event_type` / `source_type` / `context:<key>`）；AND/OR/NOT 集合运算与命中维度统计；两阶段查询（候选生成 → 时间/生命周期/情境过滤排序）；`expand` 跨维度候选关联扩展；SQLite → 运行时索引的完整重建（增量维护与重建可证明等价）；rollback-only 事务语义与索引同步回滚。
+
+P3 交付：Logical Chain Engine 编排层——`create_path_from_events`（从事件组织逻辑链）、`append_events` / `reorder_trunk` / `add_supplement_events`（主干与补充节点编排）、`add_path_edges` / `remove_path_edges`（路径内关系边）、`split_path`（分支成熟为独立路径）/ `merge_paths`（线索汇聚）；全部操作落为新的不可变版本快照，版本历史可完整回溯认知演进；端到端验证「SMAS 发现候选 → 确认 → 组织成认知演进路径」工作流（判断 → 实践修正 → 沉淀方法，跨主题跨场景）。
 
 ## 安装
 

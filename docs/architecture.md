@@ -82,11 +82,21 @@
 - **增量与重建等价**：`EventService` 写成功后调用 `index_event`/`deindex_event` 增量维护；`SmasService.rebuild()` 从 SQLite（`events` + `event_anchors` + `anchors` 轻量投影，不装配完整模型）全量重建。测试用 snapshot 对比证明两条路径产生完全一致的索引（规格 4.6 可重复性）。引擎打开时自动重建。
 - **发现的边界**（规格 4.7）：`expand` 按共享维度数为种子事件发现候选关联——它能找到不共享任何 topic、但在领域/角色/场景/认知类型多维交叉的事件；但它**只返回候选与命中维度证据**，绝不写关系表。确认是独立的显式步骤（`RelationService.create_relation`）。
 
+### 3.7 Logical Chain Engine：编排层与快照不可变性（P3）
+
+编排方法（create_path_from_events / append_events / reorder_trunk / add_supplement_events / add_path_edges / remove_path_edges / split_path / merge_paths）全部建立在 `PathService.add_version` 之上，遵循规格 5.3 的七步纪律：读当前版本 → 构造候选结构 → 校验节点归属与边合法性 → 新版本快照 → 推进注册表（单事务）→ 旧版本完整保留。没有任何编排操作绕过 `add_version` 直接改结构。
+
+几个关键语义决策：
+
+- **节点是路径成员，版本是引用集**（规格 3.4.7 的直接推论）：节点创建后属于路径，版本快照只是选择引用哪些节点。`split_path` 把节点移出当前版本的引用但节点仍是路径成员；`merge_paths` 把事件带回主干时会**复用已有节点**而非重复建节点（同事件同注释的重复节点本来就违反规格 3.3.4-6）。
+- **边不跨路径**（规格 5.4）：split 时端点触及被拆节点的边随节点一起离开结构——跨路径的联系由共享事件与全局关系表达，路径边永远只描述路径内部结构。
+- **主干顺序只有 `node_ids`**：reorder_trunk 只改顺序不改集合；任何边的语义都不得隐式覆盖主干相邻顺序（模型层强制，规格 3.4.8-9）。
+- **候选转化是显式工作流**（规格 4.7）：expand → unconfirmed 关系（附维度证据）→ 人工/Agent 确认 → confirmed → 才组织进路径。引擎层不提供任何"自动把 SMAS 候选写进路径结构"的捷径。
+
 ## 4. 后续阶段预留的扩展点
 
 | 预留 | 位置 |
 | --- | --- |
-| 逻辑链引擎（P3） | `PathService.add_version` 是所有结构变更的底座；分支/汇聚/重排在其上叠加 |
 | 缺口对象（P4） | `gap_` 前缀已预留；Gap Detector 规则可复用 SMAS 候选生成做输入 |
 | 情境对象（P2/P4） | `ctx_` 前缀已在 ID 规范中预留 |
 | 导入批次（P5.4） | `imp_` 前缀已预留；导入后调用 `smas.rebuild()` 即可同步索引；`schema_version`（PRAGMA user_version）为后续迁移做准备 |
