@@ -80,6 +80,8 @@
 - `(relation_type, from, to)` 三元组唯一，重复抛 `DuplicateError`。
 - `unconfirmed` 的关系是"候选事实"（为 P2 SMAS 候选关系预留落点），不计入已确认认知事实。
 
+数据库层强制（event_relations 表）：PK 唯一、`from/to → events` 外键、三元组 UNIQUE、**`CHECK (from_event_id <> to_event_id)` 禁自环**。
+
 ## 5. LogicalPath（路径注册表，规格 3.3）
 
 | 字段 | 类型 | 可变 |
@@ -136,6 +138,8 @@
 | `evidence_event_ids` | list | 证据事件 |
 | `confidence` | float [0,1] | |
 | `created_at` | datetime | |
+
+数据库层强制（path_versions 表）：PK 唯一、`path_id → paths` 外键、`UNIQUE (path_id, version)`、`CHECK (version >= 1)`。快照内 JSON 数组的节点归属（节点存在且属于本路径）**仅服务层强制**——SQLite 无法对 JSON 数组元素建外键，由 `PathService.add_version` 校验。
 
 ### 结构校验（规格 3.4.8，模型层强制）
 

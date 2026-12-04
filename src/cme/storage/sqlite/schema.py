@@ -12,8 +12,15 @@ Design notes:
   service mirrors the ``supersedes_event_ids`` declared at event
   creation into it, and reconstructs the list when reading an event -
   one fact, one authoritative location.
+- ``event_relations`` enforces referential integrity (FK to events),
+  triple uniqueness and no self-loops at the database layer.
 - ``path_versions`` stores full immutable snapshots; trunk order,
   supplementary nodes and edges are JSON arrays inside the snapshot.
+  Membership of nodes inside those JSON arrays cannot be expressed as
+  SQLite foreign keys and is therefore validated by the service layer
+  (PathService.add_version); the same applies to the "distinct
+  chain_annotation per (path, event)" rule (SQL UNIQUE treats NULL
+  annotations as distinct).
 - Tables for ``ctx_`` (contexts), ``gap_`` (gap records) and ``imp_``
   (import batches) are reserved for later phases and intentionally not
   created here.
@@ -79,7 +86,8 @@ _SCHEMA: tuple[str, ...] = (
         annotation TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE (relation_type, from_event_id, to_event_id)
+        UNIQUE (relation_type, from_event_id, to_event_id),
+        CHECK (from_event_id <> to_event_id)
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_event_relations_from ON event_relations (from_event_id)",
