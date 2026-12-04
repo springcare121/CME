@@ -379,6 +379,18 @@ def gap_detect(
     _echo(report)
 
 
+@gap_app.command("list")
+def gap_list(
+    ctx: typer.Context,
+    status: Annotated[Optional[str], typer.Option(help="Filter by status.")] = None,
+    gap_type: Annotated[Optional[str], typer.Option(help="Filter by gap type.")] = None,
+) -> None:
+    """List stored gaps, optionally filtered by status / type."""
+    with open_engine(_db_from(ctx)) as engine:
+        gaps = engine.gaps.list_gaps(status=status, gap_type=gap_type)
+    _echo(gaps)
+
+
 @gap_app.command("update")
 def gap_update(
     ctx: typer.Context,

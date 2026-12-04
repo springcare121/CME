@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 from cme.core.models.event import EventType
 
@@ -171,6 +171,7 @@ class DetectionReport(BaseModel):
     still_present: list[CognitiveGap] = Field(default_factory=list)
     auto_resolved: list[CognitiveGap] = Field(default_factory=list)
 
+    @computed_field  # exposed in model_dump for CLI/HTTP/MCP serialization
     @property
     def total_open(self) -> int:
         open_statuses = {

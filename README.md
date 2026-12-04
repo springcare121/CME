@@ -20,8 +20,7 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 | **P3** | Logical Chain Engine（路径编排/分支/汇聚/拆分/合并/版本演进） | ✅ 已完成 |
 | **P4** | Cognitive Gap Detector（规则化缺口检测/生命周期/重检差异） | ✅ 已完成 |
 | **P5** | CLI / HTTP API / MCP Server / 导入导出 | ✅ 已完成 |
-| P6 | Agent Skill + 端到端闭环 | 计划中 |
-| P6 | Agent Skill + 端到端闭环 | 计划中 |
+| **P6** | CME Skill（Agent 操作方法/行为纪律/工作流协议）+ Runtime 可替换性验证 | ✅ 已完成 |
 
 P1 交付：锚点、认知事件、事件关系、路径、路径节点、路径版本六个核心对象；完整数据校验层；SQLite 持久化（外键 + 部分唯一索引 + CHECK 双层约束）；服务层门面 `CognitiveMemoryEngine`。
 
@@ -143,6 +142,16 @@ pytest tests/integration/test_gap_workflow.py          # P4 核心价值：缺�
 
 定时/按需复盘场景（重检为主）的耗时是毫秒级；首次大批量建库由写入主导，与 P2 批量写基准同量级。
 
+## P6：CME Skill 与 Agent Runtime
+
+`skill/cme-memory/` 是 Agent 使用 CME 的操作方法、行为纪律与工作流协议（不是另一个引擎，也不是庞大提示词）：
+
+- **五类行为纪律**（每条为「触发→调用→义务→红线」协议）：记录认知事件保留完整推理链（背景/依据/疑问/不确定性，逐字）；SMAS 候选≠事实，向用户提出而非自动确认；路径编排区分事件顺序/叙事顺序/语义关系，时间先后≠因果；复盘调用 Gap Detector 呈现证据帮用户思考，不擅自填补；用户回答作为新事件回流，关系建立仍需显式确认。
+- **两个 Runtime 参考**（`examples/`）：`interactive_agent.py`（MCP 通道，对话式记录+复盘）与 `automation_agent.py`（HTTP 通道，定时 recheck+复盘简报），共享同一份记忆数据。
+- **可替换性证明**（`tests/e2e/test_runtime_swap.py`）：两 Runtime 共读记忆、事件跨方发现、路径跨方演进、Gap 跨方协作处理、**换 Runtime 后数据与规则完全不受影响**（cme-json 往返 + SMAS 重建等价）——Agent-independent 的可执行验证。
+
+分层职责：Core 存储与检测 / MCP 标准化能力 / Skill 指导调用与解释 / Runtime 承担对话与任务 / Human 保留认知最终决定权。详见 `docs/architecture.md` §6。
+
 ## P5 接口基准（300 样本中位数 / p95，进程内传输，~900 事件单锚点命中）
 
 | 操作 | engine 直调 | HTTP (ASGI) | MCP (内存传输) |
@@ -176,18 +185,36 @@ src/cme/
 │   ├── detection/             # 缺口检测引擎（P4）
 │   │   ├── rules.py           #   规则注册表（元数据即数据，规格 6.6）
 │   │   └── detector.py        #   确定性检测器（纯函数式执行）
-│   └── services/              # 业务规则（唯一写入口）
-│       ├── anchor_service.py
-│       ├── event_service.py   #   写成功后增量维护 SMAS 索引
-│       ├── relation_service.py
-│       ├── path_service.py
-│       └── gap_service.py      #   缺口生命周期 + recheck 对账
+│   ├── services/              # 业务规则（唯一写入口）
+│   │   ├── common.py          #   build_model / enum_value 等共享工具
+│   │   ├── anchor_service.py
+│   │   ├── event_service.py   #   写成功后增量维护 SMAS 索引
+│   │   ├── relation_service.py
+│   │   ├── path_service.py
+│   │   ├── gap_service.py     #   缺口生命周期 + recheck 对账
+│   │   ├── export_service.py  #   cme-json 1.0 导出（P5.4）
+│   │   └── import_service.py  #   两阶段导入：skip / new_id_remap（P5.4）
+│   └── interfaces/            # CLI / HTTP / MCP（P5，纯协议转换层）
+│       ├── common.py          #   共享序列化 + 错误 envelope
+│       ├── cli.py             #   typer：18 命令（serve / mcp / gap list…）
+│       ├── http_api.py        #   FastAPI 工厂 create_app(db)
+│       └── mcp_server.py      #   FastMCP（stdio）：16 个认知任务工具
 └── storage/
-    ├── sqlite/                # 连接封装 + DDL
+    ├── sqlite/                # 连接封装 + DDL + backup_to
     └── repositories/          # 持久化（SQL 全部在这里）
+skill/
+└── cme-memory/                # CME Skill（P6）：五类行为纪律 + 工作流协议
+    ├── SKILL.md               #   纪律 → 「触发/调用/义务/红线」协议
+    └── references/            #   recording / discovery / paths / review /
+                                #   gap-handling / workflows 细则
+examples/                       # Agent Runtime 参考实现（P6）
+├── interactive_agent.py       #   对话式：MCP 通道，逐字记录推理链 + 复盘
+└── automation_agent.py       #   自动化：HTTP 通道，定时 recheck + 复盘简报
 tests/
-├── unit/                      # 模型、ID、posting list、维度提取
-└── integration/               # 服务层、SMAS 查询/重建/扩展 + 正式验收套件
+├── unit/                       # 模型、ID、posting list、维度提取、规则
+├── integration/                # 服务层、SMAS、Gap、数据管理、三接口、一致性
+├── architecture/               # AST 架构守卫（接口层不得触碰存储层）
+└── e2e/                        # Runtime 可替换性五点验收（P6）
 docs/
 ├── architecture.md
 ├── data-model.md
@@ -200,7 +227,8 @@ docs/
 - **不可变优先**：事件身份字段、路径版本快照一经写入不可修改；修正 = 新事件 + 显式取代。
 - **引用完整性**：服务层与数据库外键双层校验，悬空引用无法写入。
 - **候选 ≠ 事实**：SMAS 发现的关联只进候选列表，确认是独立的显式步骤（`unconfirmed` → `confirmed`）。
-- **业务逻辑单点实现**：CLI / HTTP API / MCP Server（P5）全部复用同一个服务层，不各自实现规则。
+- **业务逻辑单点实现**：CLI / HTTP API / MCP Server（P5）全部复用同一个服务层，不各自实现规则；AST 架构守卫测试强制接口层不得 import 存储层。
+- **Agent 无关**（P6）：纪律在 Skill、数据在引擎、交互在 Runtime——换 Runtime 不换记忆，`tests/e2e/test_runtime_swap.py` 五点验收可执行地证明这一点。
 
 详见 [docs/architecture.md](docs/architecture.md) 与 [docs/data-model.md](docs/data-model.md)。
 

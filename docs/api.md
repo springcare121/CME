@@ -223,6 +223,7 @@ MCP 层：SDK 会将 `ToolError` 消息包装为 `Error executing tool <name>: {
 | `path create <name> --event <id>… [--annotation]` / `path show <id> [--version N]` / `path update <id> [--append-event …]… [--annotation]` / `path history <id>` | PathService |
 | `gap detect` / `gap list [--status] [--type]` / `gap update <id> --status confirmed\|dismissed\|deferred\|resolved [--annotation] [--resolution-event …]… [--note]` | GapService |
 | `export [--out FILE]` / `import <file> [--strategy skip\|new_id_remap]` / `backup <dest>` / `restore <src> [--db TARGET] [--force]` | Export/ImportService + Database.backup_to |
+| `gap list [--status] [--type]` | 列出已存 Gap（可按状态/类型过滤） |
 | `serve [--host] [--port]` | 启动 HTTP API（uvicorn + create_app） |
 | `mcp` | 启动 MCP stdio server（create_mcp_server） |
 
@@ -259,6 +260,7 @@ HTTP 进程内持有单个长驻 engine 实例；所有写端点经同一进程�
 | `create_event` | **WRITES memory**：原文逐字存储、不可变；修正需 supersede |
 | `get_event` / `search_events` | read-only；search 支持 anchor/type/context 多维 |
 | `create_path` / `update_path` | **WRITES memory**：产生新版本快照，不改历史 |
+| `create_relation` | **WRITES**，需用户显式确认：搜索发现的候选关系不是事实；`causes` 必须附证据（时间先后≠因果）；`confirmed_by_user` 才置 confirmed |
 | `get_path` / `get_path_history` | read-only；可取任意历史版本 |
 | `detect_gaps` | read-only 检测；**auto_resolved NOT the same as 用户已解决** |
 | `get_gap` | read-only：查看证据 + confirmation_question |

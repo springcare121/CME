@@ -1,4 +1,4 @@
-# CME 架构说明（P1–P5）
+# CME 架构说明（P1–P6）
 
 ## 1. 分层结构
 
@@ -155,3 +155,42 @@ src/cme/interfaces/
 2. 结果等价：同一操作返回字段集合一致、ID 前缀一致、结构一致；
 3. 错误等价：duplicate/not_found/validation/reference_integrity 在四个入口产生同一 `error.code`（HTTP 附带对应状态码，CLI exit 1，MCP isError=true）；
 4. 回滚等价：经 HTTP 的失败写入不留下部分状态（SMAS 与 store 一致），经 HTTP 的批量导入与 engine 侧遵守同一 rollback-only 契约（test_data_management.py 覆盖完整矩阵）。
+
+
+## 6. CME Skill 与 Agent Runtime（P6）
+
+### 6.1 分层职责（Agent-independent 的架构基础）
+
+| 层 | 职责 | 仓库位置 |
+| --- | --- | --- |
+| CME Core | 保存、发现、组织、检测认知记忆 | `src/cme/` |
+| MCP Server | 标准化的能力调用接口 | `src/cme/interfaces/mcp_server.py` |
+| CME Skill | 指导 Agent 何时调用、如何组合调用、如何解释结果 | `skill/cme-memory/` |
+| Agent Runtime | 对话、推理、定时任务、用户交互 | `examples/`（参考实现） |
+| Human | 认知确认、判断与记忆修改的最终决定权 | — |
+
+Skill 不是引擎逻辑、不是庞大系统提示词，而是**可执行的工作方法**：五类行为纪律（记录完整性 / 候选≠事实 / 路径三种顺序区分 / 复盘呈现而非填补 / Gap 回答回流），每条纪律在 SKILL.md 落为「何时触发 → 调什么 → Agent 义务 → 红线」四段式协议，细则在 `references/` 六份文档。
+
+### 6.2 Agent Runtime 可替换性（验收场景）
+
+`examples/` 提供两种运行时的最小参考实现，连接同一 CME 实例：
+
+- **interactive_agent.py**（对话式）：MCP stdio 通道；逐字记录用户推理链（含背景/依据/疑问），复盘呈现缺口供用户思考，用户回答作为新事件回流并以显式确认建关系；
+- **automation_agent.py**（自动化）：HTTP 通道；面向定时任务——recheck 出缺口后生成复盘提示简报（含证据与 confirmation_question），可挂 cron。
+
+`tests/e2e/test_runtime_swap.py` 是可替换性的可执行证明，五个验收点：
+
+1. 两 Runtime（MCP + HTTP）读取同一套认知记忆；
+2. 一方创建的事件（含结构化 source 溯源），另一方通过 SMAS 发现并正确解读；
+3. 一方创建的路径版本，另一方继续演进（v1 快照两方读取一致、v2 由另一方追加产生）；
+4. 自动化方发现的 Gap，交互式方查看证据、以用户回答闭合（回答事件 + confirmed responds_to 关系 + recheck 消解）；
+5. **更换 Runtime（CLI 全量导出重导入模拟换库重启）后数据与核心业务规则完全不受影响**：全对象往返一致、SMAS 重建后等价、关系确认状态/Gap 生命周期保留。
+
+第 5 点是 Agent-independent 的核心证明：Agent 可以更换，认知记忆不失去连续性——因为纪律与数据都在引擎与 Skill 里，不在任何特定 Runtime 的实现里。
+
+### 6.3 Skill 视角反哺的接口补全
+
+P6 写 Skill 与 e2e 的过程暴露并修复了两个 P5 接口缺口（Skill 是接口语言的有效验证器）：
+
+- **MCP `create_relation`**：纪律要求「关系建立需显式确认」，但工具集原先没有建立关系的入口，Agent 无法执行纪律；补充后 `causes` 强制证据、`confirmed_by_user` 显式标志（unconfirmed 为默认，候选保持候选）；
+- **CLI `gap list`**：api.md 已承诺但实现遗漏，被 e2e 场景抓住；同样补上 `create_event` 的结构化 source（`source_type`/`source_id`），使对话记录与定时产出可审计区分。

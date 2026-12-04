@@ -29,6 +29,8 @@ EXPECTED_TOOLS = {
     "get_path_history", "detect_gaps", "export_data",
     # P5 review point 5: gap evidence + processing state, and import
     "get_gap", "update_gap_status", "import_data",
+    # P6: explicit relation creation - discipline requires a tool
+    "create_relation",
 }
 
 
@@ -259,3 +261,40 @@ class TestDataTools:
             })
         envelope = run_scenario(server, scenario)
         assert envelope["error"]["code"] == "not_found"
+
+
+class TestRelationTools:
+    def test_create_relation_needs_user_confirmation_and_evidence_discipline(self, server):
+        async def scenario(client):
+            e1 = await tool_json(client, "create_event", {
+                "event_type": "observation", "raw_content": "A happened",
+            })
+            e2 = await tool_json(client, "create_event", {
+                "event_type": "observation", "raw_content": "B happened",
+            })
+            # unconfirmed by default - candidates stay candidates
+            rel = await tool_json(client, "create_relation", {
+                "relation_type": "responds_to",
+                "from_event_id": e2["event_id"],
+                "to_event_id": e1["event_id"],
+            })
+            assert rel["confirmation_status"] == "unconfirmed"
+            # causes without evidence is refused - temporal order is not
+            # causation
+            err = await client.call_tool("create_relation", {
+                "relation_type": "causes",
+                "from_event_id": e1["event_id"],
+                "to_event_id": e2["event_id"],
+            })
+            assert err.isError and '"error"' in err.content[0].text
+            # with evidence AND explicit user confirmation it lands
+            ok = await tool_json(client, "create_relation", {
+                "relation_type": "causes",
+                "from_event_id": e1["event_id"],
+                "to_event_id": e2["event_id"],
+                "evidence": ["user linked the mechanism explicitly"],
+                "confirmed_by_user": True,
+            })
+            assert ok["confirmation_status"] == "confirmed"
+
+        run_scenario(server, scenario)

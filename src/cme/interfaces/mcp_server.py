@@ -114,6 +114,9 @@ def create_mcp_server(db_path: str | None = None) -> FastMCP:
         context: dict[str, str] | None = None,
         occurred_at: str = "",
         normalized_content: str = "",
+        source_type: str = "user_input",
+        source_id: str = "",
+        source_reference: str = "",
     ) -> str:
         """Record one cognitive event (WRITES memory - this is how user
         cognition becomes durable). raw_content must be the user's
@@ -122,8 +125,16 @@ def create_mcp_server(db_path: str | None = None) -> FastMCP:
 
         event_type: observation | insight | judgment | decision | question |
         confirmation_question | assumption | contradiction | correction | ...
+        source_type: provenance (user_input | document_reference |
+        inference_product | ...); source_id/reference locate it, e.g.
+        source_type=chat_message source_id=conversation-123.
         """
         occurred = _parse_iso(occurred_at, "occurred_at") if occurred_at else None
+        source = {"source_type": source_type}
+        if source_id:
+            source["source_id"] = source_id
+        if source_reference:
+            source["source_reference"] = source_reference
         return _guard(lambda: engine.events.create_event(
             event_type=event_type,
             raw_content=raw_content,
@@ -131,6 +142,7 @@ def create_mcp_server(db_path: str | None = None) -> FastMCP:
             anchor_ids=anchor_ids or None,
             context=context or None,
             occurred_at=occurred,
+            source=source,
         ))
 
     @server.tool()
@@ -144,6 +156,41 @@ def create_mcp_server(db_path: str | None = None) -> FastMCP:
         return _guard(lambda: engine.paths.create_path_from_events(
             name=name, event_ids=list(event_ids), description=description or None,
         ))
+
+    @server.tool()
+    def create_relation(
+        relation_type: str,
+        from_event_id: str,
+        to_event_id: str,
+        evidence: list[str] | None = None,
+        confirmed_by_user: bool = False,
+        annotation: str | None = None,
+    ) -> str:
+        """Create a directed relation between two existing events
+        (WRITES memory, needs explicit user confirmation).
+
+        relation_type: responds_to | logical_support | contradicts | causes.
+
+        Confirmation discipline:
+        - relations found via search are CANDIDATES, not facts;
+        - call this only after the user explicitly confirmed;
+        - ``causes`` additionally requires non-empty evidence - temporal
+          order alone never implies causation;
+        - ``supersedes`` is not creatable here (owned by event updates).
+
+        confirmed_by_user=True marks confirmation_status=confirmed; the
+        default keeps it unconfirmed so a later review can promote it.
+        """
+        return _guard(
+            lambda: engine.relations.create_relation(
+                relation_type=relation_type,
+                from_event_id=from_event_id,
+                to_event_id=to_event_id,
+                confirmation_status="confirmed" if confirmed_by_user else "unconfirmed",
+                evidence=evidence,
+                annotation=annotation,
+            )
+        )
 
     @server.tool()
     def update_path(
