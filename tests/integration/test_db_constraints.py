@@ -98,23 +98,23 @@ def test_path_nodes_null_annotation_unique_in_db(seeded):
 
 
 def test_path_nodes_same_annotation_unique_in_db(seeded):
-    # Partial unique index (path_id, event_id, chain_annotation) WHERE NOT NULL.
+    # Partial unique index (path_id, event_id, chain_annotation) WHERE NOT NULL:
+    # the first annotated node for an event is fine...
     s = seeded
-    _reject(
-        s["engine"],
-        "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
-        ("nd_probe", s["p1"].path_id, s["e1"].event_id, "[]", "dup-annotation", T),
-    )
-    # a different annotation for the same event is still fine...
     s["engine"].database.execute(
         "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
-        ("nd_ok", s["p1"].path_id, s["e1"].event_id, "[]", "distinct-annotation", T),
+        ("nd_ok", s["p1"].path_id, s["e1"].event_id, "[]", "first-annotation", T),
     )
-    # ...but duplicating that annotation is not.
+    # ...a different annotation is also fine...
+    s["engine"].database.execute(
+        "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
+        ("nd_ok2", s["p1"].path_id, s["e1"].event_id, "[]", "second-annotation", T),
+    )
+    # ...but duplicating an existing annotation is rejected.
     _reject(
         s["engine"],
         "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
-        ("nd_probe2", s["p1"].path_id, s["e1"].event_id, "[]", "distinct-annotation", T),
+        ("nd_probe", s["p1"].path_id, s["e1"].event_id, "[]", "first-annotation", T),
     )
 
 
