@@ -63,6 +63,9 @@
 ### 3.4 事务与错误映射
 
 - 写操作用 `BEGIN IMMEDIATE` 串行化写事务，避免 SQLite 升级锁死锁。
+- **事务可重入 + rollback-only 语义**（P2 复核后确立）：嵌套 `transaction()` 调用并入最外层事务（no-op）；任一内层块抛异常即把整个外层事务标记为 doomed——即使中间调用方吞掉了异常，最外层退出时也不会提交任何部分写入，而是回滚并抛 `TransactionRolledBackError`。批量导入因此只有两种结局：全部提交，或全部回滚且调用方明确知道失败。
+  - 语义边界：服务方法在校验失败（如空内容）时**尚未进入事务块**，没有产生 SQLite 写入，批量导入循环吞掉此类失败后其余行仍可正常提交（受支持的"跳过坏行"模式）；而发生在事务块内部（如主键冲突）的失败必然 doom 整个外层事务。
+  - **运行时索引同步回滚**：SMAS 钩子在事务内写索引时会向事务注册 undo 回调；SQLite ROLLBACK 之后按 LIFO 执行，从权威存储重投影该事件（事件已被回滚则清除幽灵投影、若 update 被回滚则恢复旧投影）。运行时索引与 SQLite 不会出现"库里没有、索引里有"的裂缝。
 - sqlite `IntegrityError` 在 Repository 基类统一映射：外键违例 → `ReferenceIntegrityError`，UNIQUE 违例 → `DuplicateError`，CHECK 违例 → `CMEValidationError`，其余 → `StorageError`。
 - 错误层次全部继承 `CMEError(message, code)`，上层接口可以按异常类型做差异化处理。
 

@@ -49,7 +49,9 @@ class CognitiveMemoryEngine:
         version_repo = PathVersionRepository(self._db)
 
         smas_index = PostingListIndex()
-        self.smas: SmasService = SmasService(smas_index, event_repo, anchor_repo)
+        self.smas: SmasService = SmasService(
+            smas_index, event_repo, anchor_repo, database=self._db
+        )
 
         self.anchors: AnchorService = AnchorService(anchor_repo)
         self.events: EventService = EventService(

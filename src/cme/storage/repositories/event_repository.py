@@ -237,6 +237,35 @@ class EventRepository(BaseRepository):
                 context=loads(row["context"], {}),
             )
 
+    def get_smas_entry(self, event_id: str) -> SmasEntry | None:
+        """Single-event lightweight projection (index reconciliation undo).
+
+        Returns None when the event is not in the authoritative store -
+        exactly the information a post-rollback reconciliation needs to
+        decide between "remove ghost postings" and "re-project the real
+        (rolled-back) state of the event".
+        """
+        row = self._query_one(
+            "SELECT event_id, event_type, source, context FROM events "
+            "WHERE event_id = ?",
+            (event_id,),
+        )
+        if row is None:
+            return None
+        anchor_rows = self._query_all(
+            "SELECT anchor_id FROM event_anchors "
+            "WHERE event_id = ? ORDER BY position",
+            (event_id,),
+        )
+        source = loads(row["source"], {})
+        return SmasEntry(
+            event_id=row["event_id"],
+            event_type=row["event_type"],
+            source_type=source.get("source_type", ""),
+            anchor_ids=tuple(a["anchor_id"] for a in anchor_rows),
+            context=loads(row["context"], {}),
+        )
+
     # ------------------------------------------------------------------
     # internals
 

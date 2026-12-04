@@ -78,3 +78,22 @@ class StorageError(CMEError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, code="storage")
+
+
+class TransactionRolledBackError(StorageError):
+    """A transaction ended in rollback though the caller saw no exception.
+
+    Raised when the outermost ``Database.transaction()`` block exits
+    normally but an inner (nested) transaction block raised an exception
+    that some intermediate caller swallowed. Rollback-only semantics:
+    once any nested block fails, the whole outer transaction is doomed
+    and commits nothing - silently accepting a partial commit would be
+    worse than failing loudly.
+    """
+
+    def __init__(self, message: str | None = None) -> None:
+        super().__init__(
+            message
+            or "Transaction was rolled back: an inner transaction block raised "
+            "an exception (rollback-only semantics - nothing was committed)."
+        )

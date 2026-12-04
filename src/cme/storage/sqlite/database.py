@@ -10,9 +10,9 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Callable
 
-from cme.core.exceptions import StorageError
+from cme.core.exceptions import StorageError, TransactionRolledBackError
 from cme.storage.sqlite.schema import SCHEMA_VERSION, get_schema_statements
 
 
@@ -22,6 +22,8 @@ class Database:
     def __init__(self, path: str) -> None:
         self.path = path
         self._txn_depth = 0
+        self._txn_rollback_only = False
+        self._txn_undos: list[Callable[[], None]] = []
         try:
             self._conn = sqlite3.connect(path, isolation_level=None)
         except sqlite3.Error as exc:
@@ -67,6 +69,34 @@ class Database:
         finally:
             cur.close()
 
+    @property
+    def in_transaction(self) -> bool:
+        """True while the outermost ``transaction()`` block is active."""
+        return self._txn_depth > 0
+
+    def add_rollback_callback(self, callback: Callable[[], None]) -> None:
+        """Register an undo action for the open outer transaction.
+
+        Callers that keep additional in-memory state in sync with SQLite
+        (e.g. the SMAS runtime index) arm an undo here right after their
+        in-memory write: if the outer transaction rolls back - for any
+        reason - the undo runs after the SQLite ROLLBACK and reconciles
+        the in-memory state with the authoritative store. Callbacks run
+        in LIFO order; they are dropped on commit.
+        """
+        if not self.in_transaction:
+            return
+        self._txn_undos.append(callback)
+
+    def _run_txn_undos(self) -> None:
+        """Execute pending undos (LIFO) after a rollback; never raises."""
+        while self._txn_undos:
+            callback = self._txn_undos.pop()
+            try:
+                callback()
+            except Exception:  # defensive: undos must never mask failures
+                pass
+
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """Run a block inside one explicit transaction.
@@ -76,17 +106,29 @@ class Database:
         (spec section 9.2: imports must not break references by
         partial success - the same guarantee applies to all writes).
 
-        Reentrant: nested ``transaction()`` calls join the outermost
-        transaction (no-op inside); an inner exception rolls the whole
-        outer transaction back. This lets callers batch many service
-        calls into one bulk transaction (e.g. ingestion) while each
-        service call keeps its own transactional semantics when invoked
-        standalone.
+        Reentrant with rollback-only semantics:
+
+        - nested ``transaction()`` calls join the outermost transaction
+          (no-op inside), so bulk callers may wrap many service calls in
+          one transaction while each service call keeps transactional
+          semantics when invoked standalone;
+        - if an inner block raises, the exception propagates AND the
+          outer transaction is marked rollback-only: when the outermost
+          block later exits, the transaction is rolled back - even if
+          some intermediate caller swallowed the exception. If the
+          exception reaches the outer block directly, it is re-raised
+          after rollback as usual. A "clean" exit with the rollback-only
+          flag set raises :class:`TransactionRolledBackError` instead of
+          committing, so no caller can mistake a doomed bulk write for a
+          successful one.
         """
         if self._txn_depth > 0:
             self._txn_depth += 1
             try:
                 yield
+            except BaseException:
+                self._txn_rollback_only = True
+                raise
             finally:
                 self._txn_depth -= 1
             return
@@ -95,15 +137,24 @@ class Database:
         try:
             yield
         except BaseException:
+            self._txn_depth = 0
+            self._txn_rollback_only = False
             try:
                 self._conn.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
+            self._run_txn_undos()
             raise
-        else:
-            self._conn.execute("COMMIT")
         finally:
             self._txn_depth = 0
+        if self._txn_rollback_only:
+            self._txn_depth = 0
+            self._txn_rollback_only = False
+            self._conn.execute("ROLLBACK")
+            self._run_txn_undos()
+            raise TransactionRolledBackError()
+        self._conn.execute("COMMIT")
+        self._txn_undos.clear()
 
     def close(self) -> None:
         try:

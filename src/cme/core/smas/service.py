@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from cme.core.models.event import CognitiveEvent
     from cme.storage.repositories.anchor_repository import AnchorRepository
     from cme.storage.repositories.event_repository import EventRepository
+    from cme.storage.sqlite.database import Database
 
 
 class SmasService:
@@ -36,10 +37,16 @@ class SmasService:
         index: PostingListIndex,
         events: "EventRepository",
         anchors: "AnchorRepository",
+        database: "Database | None" = None,
     ) -> None:
         self._index = index
         self._events = events
         self._anchors = anchors
+        # Optional transaction-awareness hook (engine wires it): lets the
+        # index arm rollback undos when a bulk transaction is open, so the
+        # runtime index can never contain ghost projections of rows that
+        # were rolled back in SQLite.
+        self._database = database
         # anchor_type is immutable per anchor id -> safe to cache forever.
         self._anchor_type_cache: dict[str, str] = {}
 
@@ -79,9 +86,41 @@ class SmasService:
             anchor_types=self._anchor_types_for(event.anchor_ids),
         )
         self._index.add(event.event_id, keys)
+        self._arm_undo(event.event_id)
 
     def deindex_event(self, event_id: str) -> None:
         self._index.remove(event_id)
+        self._arm_undo(event_id)
+
+    def _arm_undo(self, event_id: str) -> None:
+        """Arm a rollback undo for this event when a bulk transaction is open.
+
+        The in-memory write above is applied immediately so queries inside
+        the same transaction see the event; if the SQLite transaction later
+        rolls back, the undo re-reads the authoritative store and either
+        drops the ghost postings (event no longer exists) or restores the
+        pre-update projections. Outside any transaction the write is
+        already durable - nothing to arm.
+        """
+        database = self._database
+        if database is None or not database.in_transaction:
+            return
+        database.add_rollback_callback(lambda: self._undo_index_event(event_id))
+
+    def _undo_index_event(self, event_id: str) -> None:
+        """Post-rollback reconciliation of one event's postings (undo path)."""
+        self._index.remove(event_id)
+        entry = self._events.get_smas_entry(event_id)
+        if entry is None:
+            return
+        keys = extract_dimensions(
+            event_type=entry.event_type,
+            source_type=entry.source_type,
+            anchor_ids=entry.anchor_ids,
+            context=entry.context,
+            anchor_types=self._anchor_types_for(entry.anchor_ids),
+        )
+        self._index.add(event_id, keys)
 
     # ------------------------------------------------------------------
     # rebuild (spec 4.6)
