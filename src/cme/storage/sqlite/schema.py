@@ -1,0 +1,129 @@
+"""SQLite schema definition for CME (P1 scope, spec sections 3, 8, 10).
+
+Design notes:
+- Anchors keep alias / hierarchy lists as JSON text columns; the
+  existence of referenced anchors is validated by the service layer.
+- Event-anchor associations are normalized into the ``event_anchors``
+  junction table to get database-level foreign keys and an index for
+  filtered queries (spec 8.2: integrity should be enforced at the
+  service and database layer as much as possible).
+- ``supersedes`` is NOT a column on ``events``: the authoritative store
+  for relations between events is ``event_relations`` (spec 2.3). The
+  service mirrors the ``supersedes_event_ids`` declared at event
+  creation into it, and reconstructs the list when reading an event -
+  one fact, one authoritative location.
+- ``path_versions`` stores full immutable snapshots; trunk order,
+  supplementary nodes and edges are JSON arrays inside the snapshot.
+- Tables for ``ctx_`` (contexts), ``gap_`` (gap records) and ``imp_``
+  (import batches) are reserved for later phases and intentionally not
+  created here.
+"""
+
+from __future__ import annotations
+
+SCHEMA_VERSION = 1
+
+_SCHEMA: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS anchors (
+        anchor_id TEXT PRIMARY KEY,
+        anchor_type TEXT NOT NULL,
+        name TEXT NOT NULL,
+        definition TEXT,
+        aliases TEXT NOT NULL DEFAULT '[]',
+        parent_anchor_ids TEXT NOT NULL DEFAULT '[]',
+        related_anchor_ids TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (anchor_type, name)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS events (
+        event_id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        raw_content TEXT NOT NULL,
+        normalized_content TEXT,
+        source TEXT NOT NULL,
+        occurred_at TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        context TEXT NOT NULL DEFAULT '{}',
+        lifecycle_status TEXT NOT NULL DEFAULT 'active',
+        validation_status TEXT,
+        stance TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_events_event_type ON events (event_type)",
+    "CREATE INDEX IF NOT EXISTS idx_events_occurred_at ON events (occurred_at)",
+    """
+    CREATE TABLE IF NOT EXISTS event_anchors (
+        event_id TEXT NOT NULL REFERENCES events (event_id),
+        anchor_id TEXT NOT NULL REFERENCES anchors (anchor_id),
+        position INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (event_id, anchor_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_event_anchors_anchor ON event_anchors (anchor_id)",
+    """
+    CREATE TABLE IF NOT EXISTS event_relations (
+        relation_id TEXT PRIMARY KEY,
+        relation_type TEXT NOT NULL,
+        from_event_id TEXT NOT NULL REFERENCES events (event_id),
+        to_event_id TEXT NOT NULL REFERENCES events (event_id),
+        source TEXT NOT NULL DEFAULT 'user',
+        confirmation_status TEXT NOT NULL DEFAULT 'unconfirmed',
+        evidence TEXT NOT NULL DEFAULT '[]',
+        annotation TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (relation_type, from_event_id, to_event_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_event_relations_from ON event_relations (from_event_id)",
+    "CREATE INDEX IF NOT EXISTS idx_event_relations_to ON event_relations (to_event_id)",
+    """
+    CREATE TABLE IF NOT EXISTS paths (
+        path_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT,
+        current_version INTEGER NOT NULL DEFAULT 0 CHECK (current_version >= 0),
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS path_nodes (
+        node_id TEXT PRIMARY KEY,
+        path_id TEXT NOT NULL REFERENCES paths (path_id),
+        event_id TEXT NOT NULL REFERENCES events (event_id),
+        anchor_ids TEXT NOT NULL DEFAULT '[]',
+        chain_annotation TEXT,
+        created_at TEXT NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_path_nodes_path ON path_nodes (path_id)",
+    "CREATE INDEX IF NOT EXISTS idx_path_nodes_event ON path_nodes (event_id)",
+    """
+    CREATE TABLE IF NOT EXISTS path_versions (
+        path_version_id TEXT PRIMARY KEY,
+        path_id TEXT NOT NULL REFERENCES paths (path_id),
+        version INTEGER NOT NULL CHECK (version >= 1),
+        node_ids TEXT NOT NULL,
+        additional_node_ids TEXT NOT NULL DEFAULT '[]',
+        path_edges TEXT NOT NULL DEFAULT '[]',
+        annotation TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (path_id, version)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_path_versions_path ON path_versions (path_id)",
+)
+
+
+def get_schema_statements() -> tuple[str, ...]:
+    """Return the DDL statements to (re)create the P1 schema."""
+    return _SCHEMA

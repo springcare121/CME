@@ -1,0 +1,147 @@
+# CME 数据模型（P1）
+
+## 1. ID 规范
+
+| 前缀 | 对象 | 说明 |
+| --- | --- | --- |
+| `evt_` | 认知事件 CognitiveEvent | |
+| `anc_` | 全局锚点 GlobalAnchor | |
+| `nd_` | 路径节点 PathNode | |
+| `pth_` | 路径 LogicalPath | |
+| `pv_` | 路径版本 PathVersion | |
+| `pe_` | 路径边 PathEdge | |
+| `rel_` | 事件关系 EventRelation | 本项目补充前缀（规格 8.1 未分配） |
+| `ctx_` | 情境对象（预留） | P2/P4 使用 |
+| `gap_` | 认知缺口（预留） | P4 使用 |
+| `imp_` | 导入批次（预留） | P5.4 使用 |
+
+- ID 体为 26 字符 ULID（Crockford base32），进程内单调递增。
+- 校验规则：前缀必须匹配对象类型；体只允许 `[A-Za-z0-9][A-Za-z0-9_-]*`；空体非法。
+- 任何 API 层面接收外部 ID 时都做前缀校验（抛 `InvalidIDError`）。
+
+## 2. GlobalAnchor（全局锚点，规格 3.1）
+
+语义身份对象：表示"同一个概念"，全库复用；事件与节点通过 ID 引用。
+
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `anchor_id` | `anc_` ID | |
+| `anchor_type` | 枚举 | domain / role / topic / concept / method / scenario / organization / project / source |
+| `name` | str | 非空；`(anchor_type, name)` 全库唯一 |
+| `definition` | str? | 定义说明 |
+| `aliases` | list[str] | 无空串、无重复 |
+| `parent_anchor_ids` / `related_anchor_ids` | list | `anc_` 前缀校验、拒绝重复、禁自引用；创建/更新时校验存在性 |
+| `status` | 枚举 | active / deprecated |
+| `created_at` / `updated_at` | datetime | |
+
+业务规则：
+- 重命名时旧名自动追加进 `aliases`（保追溯）。
+- 同名同类型重复创建抛 `DuplicateError`（提示用 aliases 承载别义）。
+
+## 3. CognitiveEvent（认知事件，规格 3.2）
+
+| 字段 | 类型 | 可变 | 约束 |
+| --- | --- | --- | --- |
+| `event_id` | `evt_` ID | 否 | |
+| `event_type` | 枚举 | 否 | observation / question / assumption / insight / judgment / decision / action / feedback / reflection / revision / evidence / unknown |
+| `raw_content` | str | **否** | 非空；记忆的原始事实，永不篡改 |
+| `normalized_content` | str? | 是 | 归一化表述 |
+| `source` | SourceInfo | 否 | `source_type` 非空，默认 `user_input` |
+| `occurred_at` / `recorded_at` | datetime | 否 | occurred_at 可显式指定；recorded_at 默认当前时间 |
+| `anchor_ids` | list | 是 | `anc_` 前缀校验、拒绝重复、存在性校验；顺序保留 |
+| `context` | dict | 是 | 自由情境信息 |
+| `lifecycle_status` | 枚举 | 是 | active / superseded / retracted |
+| `validation_status` | 枚举 | 是 | unverified / supported / rejected / inconclusive；judgment、assumption 默认 unverified |
+| `stance` | 枚举 | 是 | positive / negative / neutral |
+| `supersedes_event_ids` | list | **否** | 创建时输入；`evt_` 前缀校验、拒绝重复、禁自引用 |
+| `created_at` / `updated_at` | datetime | | |
+
+业务规则：
+- 身份字段更新抛 `ImmutableError`；修正 = 创建 revision 类新事件 + supersedes。
+- 创建 superseding 事件时，单事务内：目标事件 `lifecycle_status → superseded`；关系表写入 `supersedes`（source=system, confirmed）镜像。
+- 读取事件时 `supersedes_event_ids` 从关系表重建（单一事实来源）。
+
+## 4. EventRelation（事件间全局关系，规格 3.2.6）
+
+| 字段 | 类型 | 可变 | 约束 |
+| --- | --- | --- | --- |
+| `relation_id` | `rel_` ID | 否 | |
+| `relation_type` | 枚举 | 否 | supersedes / supports / contradicts / refines / responds_to / causes / related_to |
+| `from_event_id` / `to_event_id` | `evt_` | 否 | 存在性校验；禁同事件自连 |
+| `source` | 枚举 | 是 | user / agent / system |
+| `confirmation_status` | 枚举 | 是 | unconfirmed / confirmed / rejected |
+| `evidence` | list[str] | 是 | 拒绝重复 |
+| `annotation` | str? | 是 | |
+| `created_at` / `updated_at` | datetime | | |
+
+业务规则：
+- `supersedes` 禁止手动创建（由事件服务独占写路径）。
+- `causes` 必须有 evidence 或 confirmed——时间先后不构成因果。
+- `(relation_type, from, to)` 三元组唯一，重复抛 `DuplicateError`。
+- `unconfirmed` 的关系是"候选事实"（为 P2 SMAS 候选关系预留落点），不计入已确认认知事实。
+
+## 5. LogicalPath（路径注册表，规格 3.3）
+
+| 字段 | 类型 | 可变 |
+| --- | --- | --- |
+| `path_id` | `pth_` ID | 否 |
+| `name` | str 非空 | 是 |
+| `description` | str? | 是 |
+| `current_version` | int ≥ 0 | 否（由 add_version 事务推进） |
+| `status` | 枚举 active / archived | 是 |
+| `created_at` / `updated_at` | datetime | |
+
+## 6. PathNode（路径节点，规格 3.3）
+
+节点 = "某事件在某路径中的一个引用（解释）"。
+
+| 字段 | 类型 | 可变 | 约束 |
+| --- | --- | --- | --- |
+| `node_id` | `nd_` ID | 否 | |
+| `path_id` | `pth_` ID | 否 | 归属路径；创建时校验存在且 active |
+| `event_id` | `evt_` ID | 否 | 被引用事件；存在性校验 |
+| `anchor_ids` | list | 是 | 规格单 anchor_id 的扩展（"如有多个，应允许扩展为 anchor_ids"） |
+| `chain_annotation` | str? | 冻结后否 | 该事件在链路中的解释 |
+| `created_at` | datetime | | |
+
+业务规则：
+- 同一事件可被任意多个节点引用（跨路径、同路径均可）。
+- 同路径内同一事件的两个节点必须 `chain_annotation` 不同（同一解释没有理由出现两次）。
+- 节点进入任一版本快照后 `chain_annotation` 冻结（快照必须稳定）。
+
+## 7. PathVersion 与 PathEdge（路径版本快照，规格 3.4）
+
+### PathVersion
+
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `path_version_id` | `pv_` ID | |
+| `path_id` / `version` | `pth_` / int ≥ 1 | `(path_id, version)` 唯一 |
+| `node_ids` | list | 主干序列（顺序即顺序） |
+| `additional_node_ids` | list | 补充节点（分支/汇聚的挂载对象） |
+| `path_edges` | list[PathEdge] | 关系边 |
+| `annotation` | str? | 版本说明 |
+| `created_at` | datetime | |
+
+快照不可变：Repository 只提供 insert 与读操作。
+
+### PathEdge
+
+| 字段 | 类型 | 约束 |
+| --- | --- | --- |
+| `edge_id` | `pe_` ID | 唯一 |
+| `from_node_id` / `to_node_id` | `nd_` ID | 禁自环；两端必须都在本版本节点集内 |
+| `relation_type` | 枚举 | branches_to / converges_to / logical_support / contradicts / causes / related_to |
+| `annotation` | str? | |
+| `evidence_event_ids` | list | 证据事件 |
+| `confidence` | float [0,1] | |
+| `created_at` | datetime | |
+
+### 结构校验（规格 3.4.8，模型层强制）
+
+1. 主干列表与补充列表各自不允许重复，且互不重叠；版本必须至少含一个节点。
+2. 边的端点必须属于本版本节点集（主干 ∪ 补充）。
+3. `edge_id` 与 `(from, to, relation_type)` 均唯一。
+4. **边不得重复主干相邻顺序**：主干相邻节点对（两个方向）上不允许出现任何关系边——主干顺序只由 `node_ids` 定义（核心约束 6）。
+5. `branches_to` 的目标必须是补充节点。
+6. `converges_to` 的起点必须是补充节点。
