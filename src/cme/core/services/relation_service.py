@@ -56,6 +56,43 @@ class RelationService:
         self._relations = relations
         self._events = events
 
+    def import_relation(self, relation: EventRelation) -> EventRelation:
+        """Restore an exported relation as-is (P5 import channel).
+
+        Import restores recorded facts, so ``supersedes`` mirrors are
+        allowed here (unlike create_relation): the mirror is part of
+        the exported data and is restored, not regenerated - one fact,
+        one write path. Triple uniqueness and endpoint existence are
+        still enforced; confirmation_status and evidence are preserved
+        untouched (spec 9.2: relations keep their confirmation state).
+        """
+        if self._relations.get(relation.relation_id) is not None:
+            raise DuplicateError(
+                f"EventRelation {relation.relation_id} already exists; the "
+                "importer must resolve ID conflicts before calling this method"
+            )
+        for field in ("from_event_id", "to_event_id"):
+            event_id = getattr(relation, field)
+            if not self._events.exists(event_id):
+                raise ReferenceIntegrityError(
+                    f"{field} references missing CognitiveEvent: {event_id}"
+                )
+        if (
+            self._relations.find_by_triple(
+                relation.relation_type.value,
+                relation.from_event_id,
+                relation.to_event_id,
+            )
+            is not None
+        ):
+            raise DuplicateError(
+                f"relation '{relation.relation_type.value}' from "
+                f"{relation.from_event_id} to {relation.to_event_id} already "
+                "exists"
+            )
+        self._relations.insert(relation)
+        return relation
+
     def create_relation(
         self,
         *,

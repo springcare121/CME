@@ -165,6 +165,10 @@ SQLite 是唯一事实存储，内存 posting list 随时可丢弃、可重建�
 
 **状态机**：`detected`/`suggested` → confirmed / dismissed / deferred / resolved；`confirmed`/`deferred` → dismissed / deferred / resolved 互转；`dismissed`/`resolved` 为终态（非法转移 → `ConstraintViolationError`）。
 
+**状态语义**（见 data-model.md §9 完整表）：detected/suggested/confirmed/deferred 都属于 open（计入 `total_open`）——确认 ≠ 解决，暂缓 ≠ 解决；dismissed/resolved 是规则版本内终态。deferred 是可随时重新激活的暂停状态（confirm / dismiss / resolve 三个方向都开放），recheck 不改变它。**auto_resolved 只表示检测条件不再成立，不代表用户已理解或解决原认知问题**——Agent 不得将其叙述为"用户已解决"。
+
+**候选语义**：`recheck` 的报告本身是检测输出——created/still_present 中的 gap 是"规则仍然触发"的发现，不是事实陈述。Agent 呈现缺口时应连同 `evidence` 与 `confirmation_question` 一起给出，让用户自己判断。
+
 **四类规则（MVP，rule_version=1.0）**：
 
 | 规则 | 触发条件（确定性、结构性） | 初始状态 |
@@ -179,3 +183,86 @@ SQLite 是唯一事实存储，内存 posting list 随时可丢弃、可重建�
 - 每条 gap 携带 `rule_id` + `rule_version` + `trigger_signature`（去重键，数据库 UNIQUE 兜底）、来源字段（`source_event_ids`/路径/关系依据）、`evidence`（说明查了什么、没查到什么）与 `confirmation_question`（Agent 可直接拿去问用户的问题）。
 - **缺口状态 ≠ 事实状态**：处理 gap 的任何操作都不修改它指向的事件、关系或路径版本。发现矛盾不等于知道谁对谁错。
 - 处理缺口产生的新认知（回答、理由、反馈）以普通 CognitiveEvent 存储；建关系、更新路径版本是**显式独立决策**；之后重检通过 `auto_resolved` 呈现差异——检测引擎因此参与认知的持续演进，而不只是检查工具。
+
+---
+
+## 接口层：CLI / HTTP API / MCP Server（P5）
+
+三个接口共享同一服务层（`CognitiveMemoryEngine` 门面）与同一套序列化 / 错误语义，接口层只做协议转换，不含业务规则（架构守卫测试 `tests/architecture/test_layering.py` 强制 `cme.interfaces` 不得导入存储层）。
+
+### 共享错误语义
+
+服务层异常在三个接口统一映射为同一 JSON envelope：
+
+```json
+{"error": {"code": "<machine_code>", "message": "<human_message>"}}
+```
+
+| code | 语义 | CLI | HTTP | MCP |
+| --- | --- | --- | --- | --- |
+| `duplicate` | 唯一键冲突 | exit 1 + stderr envelope | 409 | isError=true + envelope |
+| `not_found` | 目标不存在 | exit 1 | 404 | isError=true |
+| `reference_integrity` | 引用指向不存在的对象 | exit 1 | 422 | isError=true |
+| `constraint_violation` | 结构/状态约束拒绝 | exit 1 | 400 | isError=true |
+| `validation_error` | 输入校验失败（含 Pydantic） | exit 1 | 400/422 | isError=true |
+| `immutable` | 身份字段不可修改 | exit 1 | 400 | isError=true |
+| `import_failed` | 批量导入整体回滚 | exit 1 | 400 | isError=true |
+| 其他 `CMEError` | 未归类的引擎错误 | exit 1 | 400 | isError=true |
+
+MCP 层：SDK 会将 `ToolError` 消息包装为 `Error executing tool <name>: {envelope}` 并置 `isError=true`；envelope JSON 完整保留在消息内，Agent 可直接解析 `error.code`。
+
+### CLI（`python -m cme.interfaces` / console script `cme`）
+
+全局选项 `--db PATH`（或环境变量 `CME_DB`，默认 `./cme.db`）。成功输出单对象 JSON（stdout），失败输出错误 envelope（stderr，exit 1）。
+
+| 命令 | 对应服务调用 |
+| --- | --- |
+| `init` | `engine.initialize_schema()`（幂等） |
+| `anchor create <type> <name> [--definition] [--aliases]` / `anchor list [--type]` / `anchor get <id>` | AnchorService |
+| `event add <type> <content> [--anchor …]… [--context k=v]… [--occurred-at] [--source]` / `event get <id>` / `event search [--anchor …]… [--context k=v]… [--event-type] [--lifecycle]` | EventService + SmasService |
+| `path create <name> --event <id>… [--annotation]` / `path show <id> [--version N]` / `path update <id> [--append-event …]… [--annotation]` / `path history <id>` | PathService |
+| `gap detect` / `gap list [--status] [--type]` / `gap update <id> --status confirmed\|dismissed\|deferred\|resolved [--annotation] [--resolution-event …]… [--note]` | GapService |
+| `export [--out FILE]` / `import <file> [--strategy skip\|new_id_remap]` / `backup <dest>` / `restore <src> [--db TARGET] [--force]` | Export/ImportService + Database.backup_to |
+| `serve [--host] [--port]` | 启动 HTTP API（uvicorn + create_app） |
+| `mcp` | 启动 MCP stdio server（create_mcp_server） |
+
+`event search` 返回 SMAS 结构：`hits[]`（`event` + `hit_dimensions[]` + `hit_count`）+ `candidates_total` + 分页信息。
+
+### HTTP API（FastAPI，`create_app(db)`）
+
+启动：`cme serve --port 8000`（内部 `uvicorn.run(create_app(db))`；也可编程方式 `create_app(db_path)` 构造 FastAPI 实例）。所有响应为 JSON；错误为同一 envelope + 状态码（见上表）。
+
+| 端点 | 方法 | 说明 |
+| --- | --- | --- |
+| `/health` | GET | 存活 + schema 版本 |
+| `/anchors`、`/anchors/{id}` | POST / GET / 列表 GET | 锚点 |
+| `/events`、`/events/{id}`、`/events/{id}/relations` | POST / GET / GET | 事件与关系 |
+| `/relations`、`/relations/{id}` | POST / GET / GET | 事件关系（含确认状态更新） |
+| `/search/events` | POST | SMAS 多维检索（body = SmasQuery 字段） |
+| `/smas/stats` | GET | 索引规模统计 |
+| `/paths`、`/paths/{id}`、`/paths/{id}/versions`、`/paths/{id}/versions/{n}` | POST / GET | 路径与版本快照 |
+| `/paths/{id}/append-events`、`/paths/{id}/supplement-events` | POST | 路径编排（新版本快照） |
+| `/gaps/detect`、`/gaps`、`/gaps/{id}` | POST / GET | 缺口检测（POST=检测/重检）与查询 |
+| `/gaps/{id}/confirm` `/dismiss` `/defer` `/resolve` | POST | 缺口生命周期 |
+| `/export`、`/import` | GET / POST | 导入导出（同 CLI 策略与审计） |
+| `/backup`、`/restore` | POST | 在线备份 / 恢复（restore 默认拒绝覆盖非空目标，除非 `force`） |
+
+HTTP 进程内持有单个长驻 engine 实例；所有写端点经同一进程级互斥锁串行化（单写者），读端点同样经服务层获取一致性视图。
+
+### MCP Server（mcp SDK，stdio）
+
+启动：`python -m cme.interfaces mcp`（或 `cme mcp`）。每个会话独立 engine，工具名称即能力语言：
+
+| 工具 | 语义边界 |
+| --- | --- |
+| `create_anchor` / `search_anchors` | **WRITES memory** / read-only |
+| `create_event` | **WRITES memory**：原文逐字存储、不可变；修正需 supersede |
+| `get_event` / `search_events` | read-only；search 支持 anchor/type/context 多维 |
+| `create_path` / `update_path` | **WRITES memory**：产生新版本快照，不改历史 |
+| `get_path` / `get_path_history` | read-only；可取任意历史版本 |
+| `detect_gaps` | read-only 检测；**auto_resolved NOT the same as 用户已解决** |
+| `get_gap` | read-only：查看证据 + confirmation_question |
+| `update_gap_status` | **WRITES**：confirmed/dismissed/deferred/resolved；**deferred != resolved** |
+| `export_data` / `import_data` | read-only / **WRITES**：skip 与 new_id_remap 两种策略 |
+
+设计原则：围绕认知任务而非数据库 CRUD；每个工具 docstring 明确标注「read-only」或「WRITES memory」，Agent 据此知道何时只是发现候选、何时需要用户确认、何时才真正改变记忆。

@@ -28,14 +28,17 @@ Design notes:
   Membership of nodes inside those JSON arrays cannot be expressed as
   SQLite foreign keys and is therefore validated by the service layer
   (PathService.add_version).
-- Tables for ``ctx_`` (contexts), ``gap_`` (gap records) and ``imp_``
-  (import batches) are reserved for later phases and intentionally not
-  created here.
+- ``import_batches`` (P5) records every import run for identifiability
+  and idempotency audits (spec 9.3): batch id, source, strategy,
+  counts and a JSON summary. Repeated imports of the same data are
+  always attributable to a batch.
+- Tables for ``ctx_`` (contexts) are reserved for later phases and
+  intentionally not created here.
 """
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA: tuple[str, ...] = (
     """
@@ -180,6 +183,20 @@ _SCHEMA: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_gaps_status ON gaps (status)",
+    """
+    CREATE TABLE IF NOT EXISTS import_batches (
+        import_batch_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        strategy TEXT NOT NULL CHECK (strategy IN ('skip', 'new_id_remap')),
+        format_version TEXT NOT NULL,
+        imported_at TEXT NOT NULL,
+        created_count INTEGER NOT NULL,
+        skipped_count INTEGER NOT NULL,
+        remapped_count INTEGER NOT NULL,
+        rejected_count INTEGER NOT NULL,
+        summary TEXT NOT NULL DEFAULT '[]'
+    )
+    """,
 )
 
 

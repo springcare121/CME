@@ -16,7 +16,9 @@ from pathlib import Path
 from cme.core.detection import GapDetector
 from cme.core.services.anchor_service import AnchorService
 from cme.core.services.event_service import EventService
+from cme.core.services.export_service import ExportService
 from cme.core.services.gap_service import GapService
+from cme.core.services.import_service import ImportService
 from cme.core.services.path_service import PathService
 from cme.core.services.relation_service import RelationService
 from cme.core.smas import PostingListIndex, SmasService
@@ -73,6 +75,30 @@ class CognitiveMemoryEngine:
             nodes=node_repo,
         )
         self.gaps: GapService = GapService(gap_repo, detector, event_repo)
+        self.exporter: ExportService = ExportService(
+            anchors=anchor_repo,
+            events=event_repo,
+            relations=relation_repo,
+            paths=path_repo,
+            nodes=node_repo,
+            versions=version_repo,
+            gaps=gap_repo,
+        )
+        self.importer: ImportService = ImportService(
+            database=self._db,
+            anchors=self.anchors,
+            events=self.events,
+            relations=self.relations,
+            paths=self.paths,
+            gaps=self.gaps,
+            anchor_repo=anchor_repo,
+            event_repo=event_repo,
+            relation_repo=relation_repo,
+            path_repo=path_repo,
+            node_repo=node_repo,
+            version_repo=version_repo,
+            gap_repo=gap_repo,
+        )
 
         # The runtime index is a cache over the persistent facts: rebuild
         # it from SQLite so a freshly opened engine is immediately queryable.
@@ -81,6 +107,37 @@ class CognitiveMemoryEngine:
     @property
     def database(self) -> Database:
         return self._db
+
+    @property
+    def schema_version(self) -> int:
+        """Schema version of the underlying store (read-only metadata)."""
+        return self._db.schema_version
+
+    # ------------------------------------------------------------------
+    # P5 data management facade (spec 9): export / import / backup all
+    # delegate to the services above; the engine itself never writes.
+    # ------------------------------------------------------------------
+    def export(self) -> dict:
+        """Full-store export payload (``cme-json`` v1.0)."""
+        return self.exporter.payload()
+
+    def export_to(self, path) -> dict:
+        """Write the export to a JSON file; returns the payload."""
+        return self.exporter.to_file(path)
+
+    def import_from(
+        self,
+        payload,
+        *,
+        strategy: str = "skip",
+        source: str = "unspecified",
+    ):
+        """Import a ``cme-json`` payload or file path (two-phase)."""
+        return self.importer.run(payload, strategy=strategy, source=source)
+
+    def backup_to(self, path) -> None:
+        """Consistent online backup of the SQLite store."""
+        self._db.backup_to(str(path))
 
     def close(self) -> None:
         self._db.close()

@@ -19,7 +19,8 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 | **P2** | SMAS 多维稀疏关联空间 | ✅ 已完成 |
 | **P3** | Logical Chain Engine（路径编排/分支/汇聚/拆分/合并/版本演进） | ✅ 已完成 |
 | **P4** | Cognitive Gap Detector（规则化缺口检测/生命周期/重检差异） | ✅ 已完成 |
-| P5 | CLI / HTTP API / MCP Server / 导入导出 | 计划中 |
+| **P5** | CLI / HTTP API / MCP Server / 导入导出 | ✅ 已完成 |
+| P6 | Agent Skill + 端到端闭环 | 计划中 |
 | P6 | Agent Skill + 端到端闭环 | 计划中 |
 
 P1 交付：锚点、认知事件、事件关系、路径、路径节点、路径版本六个核心对象；完整数据校验层；SQLite 持久化（外键 + 部分唯一索引 + CHECK 双层约束）；服务层门面 `CognitiveMemoryEngine`。
@@ -30,6 +31,8 @@ P3 交付：Logical Chain Engine 编排层——`create_path_from_events`（从�
 
 P4 交付：Cognitive Gap Detector——四类 MVP 缺口的确定性规则引擎（missing_link / unresolved_question / contradiction / unverified_assumption），每条规则携带完整元数据（ID/版本/触发条件/输入/输出/正反例/边界）；检测器纯函数式、可复现（同存储+同规则版本+同参数 ⇒ 同结果），每条 gap 携带来源证据与可向用户提出的确认问题；缺口生命周期独立于事实状态（confirm/dismiss/defer/resolve，终态在规则版本内不复活）；`recheck` 增量对账（created / still_present / auto_resolved），auto-resolve 只作用于当前规则版本的记录；处理缺口产生的新认知以普通事件存储，建关系/改路径仍是显式决策——检测引擎因此参与认知的持续演进闭环。
 
+P5 交付：三种调用接口（CLI / HTTP API / MCP Server）+ 数据管理——全部共享同一服务层与错误语义，接口层零业务规则（AST 架构守卫测试强制）；cme-json 1.0 导出格式与两阶段导入（校验剔除坏行 + 单事务执行/回滚），skip / new_id_remap 两种冲突策略（new_id_remap 同步重映射所有内部引用，含 Gap trigger_signature 内嵌 ID），导入批次完整审计（失败也记录）；SQLite 在线备份/恢复；跨接口一致性测试证明同一操作四路等价（结果、错误、回滚语义）。
+
 ## 安装
 
 要求 Python 3.11+。
@@ -38,6 +41,13 @@ P4 交付：Cognitive Gap Detector——四类 MVP 缺口的确定性规则引�
 git clone https://github.com/springcare121/CME.git
 cd CME
 pip install -e .
+# console script: cme   /   模块入口: python -m cme.interfaces
+
+# 三种调用方式（同一服务层）：
+cme --db my.db init
+cme --db my.db event add judgment "..." --context project=p1
+cme --db my.db serve --port 8000     # HTTP API（uvicorn）
+cme --db my.db mcp                   # MCP stdio server（供 Agent 通过 MCP 接入）
 # 开发/测试环境：
 pip install -e ".[dev]"
 ```
@@ -132,6 +142,15 @@ pytest tests/integration/test_gap_workflow.py          # P4 核心价值：缺�
 | 峰值内存 | ~40 MB |
 
 定时/按需复盘场景（重检为主）的耗时是毫秒级；首次大批量建库由写入主导，与 P2 批量写基准同量级。
+
+## P5 接口基准（300 样本中位数 / p95，进程内传输，~900 事件单锚点命中）
+
+| 操作 | engine 直调 | HTTP (ASGI) | MCP (内存传输) |
+| --- | --- | --- | --- |
+| 写入事件 | 1.62ms / 2.20ms | 2.38ms / 3.12ms | 3.65ms / 4.30ms |
+| SMAS 检索（命中 900 事件） | 5.70ms / 5.93ms | 15.27ms / 16.07ms | 15.06ms / 16.07ms |
+
+接口开销（相对 engine 直调）约为：HTTP 写 +0.8ms、MCP 写 +2ms；检索的差额主要来自 900 条命中的 JSON 序列化。CLI 为进程模型（每次调用约 1.2s 冷启动，含解释器与依赖加载），适合人工/脚本操作，服务化场景用 HTTP 或 MCP。
 
 ## 项目结构
 

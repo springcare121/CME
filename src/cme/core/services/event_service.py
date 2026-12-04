@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from cme.core.exceptions import CMEValidationError, ImmutableError
+from cme.core.exceptions import DuplicateError, CMEValidationError, ImmutableError
 from cme.core.models.event import CognitiveEvent, LifecycleStatus, SourceInfo
 from cme.core.models.event_relation import (
     ConfirmationStatus,
@@ -78,6 +78,34 @@ class EventService:
         self._anchors = anchors
         self._relations = relations
         self._smas = smas
+
+    def import_event(self, event: CognitiveEvent) -> CognitiveEvent:
+        """Restore an exported event as-is (P5 import channel).
+
+        Import restores recorded history; structural side effects are
+        NOT recomputed: a superseded event keeps its exported
+        lifecycle_status (no supersede flip), and supersedes relations
+        are imported as data through their own import channel - one
+        fact, one write path, restored not regenerated. The SMAS index
+        IS maintained (incremental, consistent with create_event; if
+        the surrounding import transaction rolls back, the registered
+        undo reconciles it with the store - P2 rollback contract).
+        """
+        if self._events.exists(event.event_id):
+            raise DuplicateError(
+                f"CognitiveEvent {event.event_id} already exists; the importer "
+                "must resolve ID conflicts before calling this method"
+            )
+        ensure_ids_exist(
+            self._anchors.exists,
+            event.anchor_ids,
+            field="anchor_ids",
+            entity="GlobalAnchor",
+        )
+        self._events.insert(event)
+        if self._smas is not None:
+            self._smas.index_event(event)
+        return event
 
     def create_event(
         self,

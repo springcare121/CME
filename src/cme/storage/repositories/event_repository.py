@@ -237,6 +237,38 @@ class EventRepository(BaseRepository):
                 context=loads(row["context"], {}),
             )
 
+    def iter_all_models(self) -> Iterator[CognitiveEvent]:
+        """Stream full event models in event_id order (export only).
+
+        Assembles anchors + supersedes in BATCHES instead of one query
+        per event, so a full-store export stays fast on large stores.
+        """
+        rows = self._query_all(
+            "SELECT * FROM events ORDER BY event_id"
+        )
+        if not rows:
+            return
+        anchor_map: dict[str, list[str]] = {}
+        for row in self._query_all(
+            "SELECT event_id, anchor_id FROM event_anchors "
+            "ORDER BY event_id, position"
+        ):
+            anchor_map.setdefault(row["event_id"], []).append(row["anchor_id"])
+        supersedes_map: dict[str, list[str]] = {}
+        for row in self._query_all(
+            "SELECT from_event_id, to_event_id FROM event_relations "
+            f"WHERE relation_type = ? ORDER BY from_event_id, relation_id",
+            (_SUPERSEDES_TYPE,),
+        ):
+            supersedes_map.setdefault(row["from_event_id"], []).append(
+                row["to_event_id"]
+            )
+        for row in rows:
+            event_id = row["event_id"]
+            yield self._to_model(
+                row, anchor_map.get(event_id, []), supersedes_map.get(event_id, [])
+            )
+
     def iter_lifecycle_scan(self) -> Iterator[tuple]:
         """Stream (event_id, event_type, lifecycle_status, validation_status,
         recorded_at) for every event - the exact projection gap rules need,

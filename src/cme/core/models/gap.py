@@ -51,6 +51,15 @@ class GapStatus(str, Enum):
     RESOLVED = "resolved"
 
 
+#: Which statuses count as "still awaiting handling" (``total_open``).
+#: Confirmed counts: confirming a gap is real does NOT solve it.
+#: Deferred counts: postponing is not solving either - it stays a
+#: pause state that can be re-activated at any time.
+#: Dismissed / resolved are final within one rule version and never
+#: count as open.
+_OPEN_SEMANTICS = "see docs/data-model.md section 9 for the full table"
+
+
 #: Statuses a re-detection may auto-resolve when the trigger clears.
 #: Dismissed gaps are the user's final word - re-detection never
 #: touches them; resolved gaps stay closed (same rule version).

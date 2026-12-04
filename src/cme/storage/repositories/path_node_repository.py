@@ -69,6 +69,10 @@ class PathNodeRepository(BaseRepository):
         )
         return [self._to_model(row) for row in rows]
 
+    def list_all(self) -> list[PathNode]:
+        rows = self._query_all("SELECT * FROM path_nodes ORDER BY node_id")
+        return [self._to_model(row) for row in rows]
+
     def list_for_path_and_event(self, path_id: str, event_id: str) -> list[PathNode]:
         rows = self._query_all(
             "SELECT * FROM path_nodes WHERE path_id = ? AND event_id = ? "

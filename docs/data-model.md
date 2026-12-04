@@ -179,6 +179,35 @@ SMAS（稀疏多维关联空间）**不拥有任何持久化结构**：
 | `annotation` / `resolution_event_ids` / `resolution_note` | 处理留痕 | 追加式备注；处理缺口时产生的新认知事件（仅可追溯链接，不自动建关系）；解决说明 |
 | `detected_at` / `resolved_at` / `created_at` / `updated_at` | 时间 | 标准四时间戳 |
 
-**生命周期状态机**：detected/suggested → confirmed / dismissed / deferred / resolved；confirmed/deferred 可互转并通向 dismissed / resolved；dismissed、resolved 为终态（同一规则版本内）。
+**生命周期状态机**（完整语义约定，P5 前明确）：
+
+| 状态 | 语义 | 是否 open（计入 total_open） | 允许的后续转移 |
+| --- | --- | --- | --- |
+| `detected` / `suggested` | 规则触发产出的待处理发现（confirmed 关系 → detected；未确认关系 → suggested） | 是 | → confirmed / dismissed / deferred / resolved |
+| `confirmed` | 用户已确认"这是真实缺口、值得处理"——**确认 ≠ 解决**，缺口的处理本身尚未发生，所以仍属于 open | 是 | → dismissed / deferred / resolved |
+| `deferred` | **暂缓处理，是暂停不是终态**：暂缓 ≠ 解决。用户决定稍后回来处理，缺口保持打开 | 是 | → confirmed（重新进入处理）/ dismissed（改判驳回）/ resolved（实际解决）。recheck 不改变 deferred 状态，只保持 still_present |
+| `dismissed` | 人为驳回——本规则版本内的**终态**，重检不复活 | 否 | 无（终态；同规则版本） |
+| `resolved` | 问题已经解决（用户显式解决，或重检发现触发条件消失而自动解决）——**终态**，重检不复活 | 否 | 无（终态；同规则版本） |
+
+两点必须区分：
+
+- **deferred ≠ resolved**：deferred 是"问题还在，暂时不处理"，仍统计为待处理缺口；resolved 是"问题已经处理完"。若 deferred 被误当终态，缺口会既不被处理也无法重新进入队列——所以 deferred 永远可以重新激活（confirm / dismiss / resolve 三个方向都开放）。
+- **auto_resolved 是规则层面的状态变化**：它只表示"检测条件不再成立"（例如另一个事件补上了 responds_to 关系），**不代表用户已经理解或解决了原来的认知问题**。Agent 不应把 auto_resolved 叙述为"用户已解决了这个问题"；若该认知问题仍值得处理，正确路径是通过新事件、新关系产出新的处理记录，而那会以新触发条件的形态被重新检测。
 
 **与来源对象的关系**：gap 对它指向的事件/关系/路径**只读**。处理缺口产生的新认知走普通事件写路径；建立关系、更新路径版本是显式独立决策。`recheck` 把触发消失的 active gap 自动标记 resolved（附 `auto:` 说明），仅限当前规则版本范围内。
+
+## 10. import_batches（导入批次审计，P5.4）
+
+每次导入（无论成功失败）都在 `import_batches` 表留下一行审计记录：
+
+| 字段 | 说明 |
+| --- | --- |
+| `import_batch_id` | `imp_` 前缀 ULID，本次导入的唯一标识 |
+| `source` | 调用方声明的来源（CLI / HTTP / MCP / 任意字符串） |
+| `strategy` | `skip` 或 `new_id_remap`（CHECK 约束） |
+| `format_version` | 导入载荷声称的 cme-json 版本 |
+| `imported_at` | 执行时间 |
+| `created_count` / `skipped_count` / `remapped_count` / `rejected_count` | 四类处置计数 |
+| `summary` | JSON 数组：每条被剔除/跳过/重映射对象的问题清单（对象 id、章节、原因） |
+
+`rejected_count` 大于 0 时事务仍然提交（校验失败的坏行在进入事务前被剔除——这是"跳过坏行"语义）；执行期异常则整个事务回滚，但审计行**依然写入**（独立的短事务），保证失败导入可追溯。schema_version = 4。

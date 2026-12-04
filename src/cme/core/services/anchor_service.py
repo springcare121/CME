@@ -21,6 +21,31 @@ class AnchorService:
     def __init__(self, anchors: AnchorRepository) -> None:
         self._anchors = anchors
 
+
+    def import_anchor(self, anchor: GlobalAnchor) -> GlobalAnchor:
+        """Restore an exported anchor as-is (P5 import channel).
+
+        This is the service-level import path (spec 9.2): the importer
+        orchestrates, but the actual write goes through the service and
+        keeps the same uniqueness rules. ID, timestamps and status are
+        preserved - import restores history, it does not re-create it.
+        Semantics are NOT recomputed (no alias merges, no status
+        defaults): export/import must round-trip byte-for-byte.
+        """
+        if self._anchors.exists(anchor.anchor_id):
+            raise DuplicateError(
+                f"GlobalAnchor {anchor.anchor_id} already exists; the importer "
+                "must resolve ID conflicts before calling this method"
+            )
+        if self._anchors.name_exists(anchor.anchor_type.value, anchor.name):
+            raise DuplicateError(
+                f"GlobalAnchor of type '{anchor.anchor_type.value}' named "
+                f"{anchor.name!r} already exists; the importer must alias "
+                "semantic-identity conflicts before calling this method"
+            )
+        self._anchors.insert(anchor)
+        return anchor
+
     def create_anchor(
         self,
         *,

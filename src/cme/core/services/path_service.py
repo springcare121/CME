@@ -68,6 +68,95 @@ class PathService:
     # ------------------------------------------------------------------
     # path registry
 
+    # ------------------------------------------------------------------
+    # P5 import channel (spec 9.2): restore exported objects as-is.
+    # The importer orchestrates ID-conflict strategy and reference
+    # remapping; these methods keep the same structural rules as normal
+    # writes and never recompute history (current_version, version
+    # numbers, snapshot contents and timestamps are preserved).
+    # ------------------------------------------------------------------
+    def import_path(self, path: LogicalPath) -> LogicalPath:
+        if self._paths.get(path.path_id) is not None:
+            raise DuplicateError(
+                f"LogicalPath {path.path_id} already exists; the importer must "
+                "resolve ID conflicts before calling this method"
+            )
+        self._paths.insert(path)
+        return path
+
+    def import_node(self, node: PathNode) -> PathNode:
+        if self._nodes.get(node.node_id) is not None:
+            raise DuplicateError(
+                f"PathNode {node.node_id} already exists; the importer must "
+                "resolve ID conflicts before calling this method"
+            )
+        if self._paths.get(node.path_id) is None:
+            raise ReferenceIntegrityError(
+                f"node {node.node_id} references missing LogicalPath: "
+                f"{node.path_id}"
+            )
+        if not self._events.exists(node.event_id):
+            raise ReferenceIntegrityError(
+                f"node {node.node_id} references missing CognitiveEvent: "
+                f"{node.event_id}"
+            )
+        for existing in self._nodes.list_for_path_and_event(
+            node.path_id, node.event_id
+        ):
+            if existing.chain_annotation == node.chain_annotation:
+                raise ConstraintViolationError(
+                    f"event {node.event_id} is already referenced in path "
+                    f"{node.path_id} with the same chain_annotation "
+                    f"({node.chain_annotation!r}); to present the same event "
+                    "again, create a node with a different interpretation "
+                    "(spec 3.3.4)"
+                )
+        self._nodes.insert(node)
+        return node
+
+    def import_version(self, version: PathVersion) -> PathVersion:
+        """Restore a version snapshot byte-for-byte (spec 9.2).
+
+        PathVersion history must NOT be recomputed or overwritten by an
+        import: the exported snapshot (trunk order, supplementary nodes,
+        edges, annotation, version number) is restored as-is. Node
+        membership in the path is still validated - a restored snapshot
+        may only reference nodes that belong to the same path
+        (spec 3.4.8-5), which the importer guarantees by inserting
+        nodes before versions.
+        """
+        if self._versions.get_by_id(version.path_version_id) is not None:
+            raise DuplicateError(
+                f"PathVersion {version.path_version_id} already exists; the "
+                "importer must resolve ID conflicts before calling this method"
+            )
+        if self._versions.get(version.path_id, version.version) is not None:
+            raise DuplicateError(
+                f"PathVersion {version.path_id} v{version.version} already "
+                "exists; a version number is history and cannot be imported "
+                "twice"
+            )
+        if self._paths.get(version.path_id) is None:
+            raise ReferenceIntegrityError(
+                f"version snapshot references missing LogicalPath: "
+                f"{version.path_id}"
+            )
+        for node_id in dict.fromkeys(
+            list(version.node_ids) + list(version.additional_node_ids)
+        ):
+            node = self._nodes.get(node_id)
+            if node is None:
+                raise ReferenceIntegrityError(
+                    f"version snapshot references missing PathNode: {node_id}"
+                )
+            if node.path_id != version.path_id:
+                raise ConstraintViolationError(
+                    f"path node {node_id} belongs to path {node.path_id}, not "
+                    f"{version.path_id} (spec 3.4.8-5)"
+                )
+        self._versions.insert(version)
+        return version
+
     def create_path(
         self,
         *,

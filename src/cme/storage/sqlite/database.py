@@ -7,6 +7,7 @@ transactions. Domain rules live in the service layer, never here.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,7 +26,10 @@ class Database:
         self._txn_rollback_only = False
         self._txn_undos: list[Callable[[], None]] = []
         try:
-            self._conn = sqlite3.connect(path, isolation_level=None)
+            # check_same_thread=False: server adapters (HTTP API) call
+            # the engine from worker threads under a global lock; the
+            # caller owns serialization (single-writer engine).
+            self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         except sqlite3.Error as exc:
             raise StorageError(f"Failed to open database at {path!r}: {exc}") from exc
         self._conn.row_factory = sqlite3.Row
@@ -46,6 +50,25 @@ class Database:
     @property
     def connection(self) -> sqlite3.Connection:
         return self._conn
+
+    def backup_to(self, dest_path: str) -> None:
+        """Create a consistent online backup at ``dest_path``.
+
+        Uses SQLite's own backup API (not a file copy): correct even
+        while WAL pages are in flight. Writes to a temp file first and
+        atomically renames on success, so an interrupted backup never
+        silently replaces good data.
+        """
+        dest = dest_path + ".tmp-cme-backup"
+        try:
+            target = sqlite3.connect(dest)
+            try:
+                self._conn.backup(target)
+            finally:
+                target.close()
+            os.replace(dest, dest_path)
+        except (sqlite3.Error, OSError) as exc:
+            raise StorageError(f"backup to {dest_path!r} failed: {exc}") from exc
 
     @property
     def schema_version(self) -> int:

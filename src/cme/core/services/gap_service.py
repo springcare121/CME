@@ -26,6 +26,7 @@ from cme.core.detection.rules import rule_set_summary
 from cme.core.exceptions import (
     CMEValidationError,
     ConstraintViolationError,
+    DuplicateError,
     ReferenceIntegrityError,
 )
 from cme.core.models.gap import (
@@ -74,6 +75,33 @@ class GapService:
         self._gaps = gaps
         self._detector = detector
         self._events = events
+
+    # ------------------------------------------------------------------
+    # P5 import channel (spec 9.2): restore an exported gap record
+    # as-is - rule version, processing status, source evidence and
+    # resolution traceability are preserved, never recomputed.
+    # ------------------------------------------------------------------
+    def import_gap(self, gap: CognitiveGap) -> CognitiveGap:
+        if self._gaps.get(gap.gap_id) is not None:
+            raise DuplicateError(
+                f"CognitiveGap {gap.gap_id} already exists; the importer must "
+                "resolve ID conflicts before calling this method"
+            )
+        existing_keys = {g.key for g in self._gaps.list_all()}
+        if gap.key in existing_keys:
+            raise DuplicateError(
+                f"a gap record for rule {gap.rule_id} v{gap.rule_version} with "
+                f"trigger {gap.trigger_signature!r} already exists; one gap "
+                "per trigger per rule version (dedupe contract)"
+            )
+        for field in ("source_event_ids", "resolution_event_ids"):
+            for event_id in getattr(gap, field):
+                if not self._events.exists(event_id):
+                    raise ReferenceIntegrityError(
+                        f"{field} references missing CognitiveEvent: {event_id}"
+                    )
+        self._gaps.insert(gap)
+        return gap
 
     # ------------------------------------------------------------------
     # detection / re-detection

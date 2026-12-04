@@ -58,6 +58,12 @@ class PathVersionRepository(BaseRepository):
             )
         return snapshot
 
+    def list_all(self) -> list[PathVersion]:
+        rows = self._query_all(
+            "SELECT * FROM path_versions ORDER BY path_id, version"
+        )
+        return [self._to_model(row) for row in rows]
+
     def list_for_path(self, path_id: str) -> list[PathVersion]:
         rows = self._query_all(
             "SELECT * FROM path_versions WHERE path_id = ? ORDER BY version",

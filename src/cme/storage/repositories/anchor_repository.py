@@ -45,6 +45,10 @@ class AnchorRepository(BaseRepository):
             raise NotFoundError("GlobalAnchor", anchor_id)
         return anchor
 
+    def list_all(self) -> list[GlobalAnchor]:
+        rows = self._query_all("SELECT * FROM anchors ORDER BY anchor_id")
+        return [self._to_model(row) for row in rows]
+
     def exists(self, anchor_id: str) -> bool:
         return (
             self._query_one(
@@ -83,6 +87,13 @@ class AnchorRepository(BaseRepository):
             sql += " AND anchor_id <> ?"
             params.append(exclude_id)
         return self._query_one(sql, tuple(params)) is not None
+
+    def find_by_name(self, anchor_type: str, name: str):
+        row = self._query_one(
+            "SELECT * FROM anchors WHERE anchor_type = ? AND name = ?",
+            (anchor_type, name),
+        )
+        return None if row is None else self._to_model(row)
 
     def search(
         self,

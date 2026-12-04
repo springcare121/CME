@@ -1,4 +1,4 @@
-# CME 架构说明（P1–P4）
+# CME 架构说明（P1–P5）
 
 ## 1. 分层结构
 
@@ -114,5 +114,44 @@
 | 预留 | 位置 |
 | --- | --- |
 | 情境对象（P2/P4） | `ctx_` 前缀已在 ID 规范中预留 |
-| 导入批次（P5.4） | `imp_` 前缀已预留；导入后调用 `smas.rebuild()` 即可同步索引；`schema_version`（PRAGMA user_version）为后续迁移做准备 |
+| ~~导入批次（P5.4）~~ 已落地 | `import_batches` 表（schema_version=4）记录每次导入的策略/计数/问题清单，失败也审计；导入后 `smas.rebuild()` 同步索引 |
 | 索引性能（P2+） | MVP 全量重建已满足 10k 规模（见 README 基准）；更大规模可考虑 WAL + 批量事务写、posting list 持久化镜像加速启动 |
+
+## 5. 接口层架构（P5）
+
+### 5.1 包结构与共享层
+
+```
+src/cme/interfaces/
+    common.py      # 共享序列化（dump_jsonable）+ 错误归一化（error_payload/_code_for）
+    cli.py         # typer CLI：协议转换层（+ main() 的统一错误 envelope）
+    http_api.py    # FastAPI：create_app(db) 工厂 + 全局锁
+    mcp_server.py  # FastMCP：create_mcp_server(db) 工厂，stdio 传输
+```
+
+三个接口都只依赖 `cme.engine` 门面（服务层），并复用 `common.py` 的同一套序列化与错误映射——「同一操作，同一结果，同一错误」由共享层结构保证，而非靠三个入口各自实现。
+
+### 5.2 单一写入口是可执行约束
+
+`tests/architecture/test_layering.py` 用 AST 检查强制执行：
+
+- `cme.interfaces` 的任何模块不得导入 `cme.storage`（repositories / sqlite）；
+- 不得导入 `sqlite3`；
+- CLI/HTTP/MCP 只能通过 `CognitiveMemoryEngine` 的服务门面完成写入。
+
+批量导入不是绕过服务层的特殊通道：`ImportService` 只做编排（解析、冲突判定、引用重映射、审计），实际写入全部调用各 Service 的 `import_*` 通道方法（`import_anchor` / `import_event` / `import_relation` / `import_path` / `import_node` / `import_version` / `import_gap`），这些通道与正常写路径共享同一套校验、唯一性与 SMAS 同步（undo 契约），区别仅在于 ID/时间戳/状态按导出快照原样保留（数据还原语义，不重算派生字段）。
+
+### 5.3 接口进程模型
+
+- **CLI**：每次调用构造短生命周期 engine，进程退出即关闭；错误 envelope 由 `main()` 统一渲染（exit 1 + stderr JSON）。
+- **HTTP**：进程内单个长驻 engine；写端点经进程级互斥锁串行化（单写者语义与 SQLite 事务一致）；`lifespan` 管理 engine 的打开与关闭；SQLite 连接以 `check_same_thread=False` 打开，串行性由锁保证。
+- **MCP**：stdio 传输，每会话独立 engine；工具失败时 SDK 将共享 envelope 包进 `ToolError`（`isError=true`），JSON 完整保留。
+
+### 5.4 跨接口一致性测试
+
+`tests/integration/test_interface_consistency.py` 对同一业务动作断言四路等价：
+
+1. engine（服务层直调）、CLI（真实子进程，验证 `main()` 的 envelope 渲染路径）、HTTP（ASGI TestClient）、MCP（SDK 内存传输）；
+2. 结果等价：同一操作返回字段集合一致、ID 前缀一致、结构一致；
+3. 错误等价：duplicate/not_found/validation/reference_integrity 在四个入口产生同一 `error.code`（HTTP 附带对应状态码，CLI exit 1，MCP isError=true）；
+4. 回滚等价：经 HTTP 的失败写入不留下部分状态（SMAS 与 store 一致），经 HTTP 的批量导入与 engine 侧遵守同一 rollback-only 契约（test_data_management.py 覆盖完整矩阵）。
