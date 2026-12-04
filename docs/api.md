@@ -1,11 +1,11 @@
-# CME 服务 API（P1，Python 内部接口）
+# CME 服务 API（P1 + P2，Python 内部接口）
 
-P1 的对外接口是 `CognitiveMemoryEngine` 门面及其四个服务。P5 的 CLI、HTTP API、MCP Server **必须**通过这些服务实现，不得各自实现业务规则（规格 7.3、15.2-11）。
+对外接口是 `CognitiveMemoryEngine` 门面及其五个服务（P2 起含 SMAS）。P5 的 CLI、HTTP API、MCP Server **必须**通过这些服务实现，不得各自实现业务规则（规格 7.3、15.2-11）。
 
 ```python
-from cme import CognitiveMemoryEngine
+from cme import CognitiveMemoryEngine, SmasQuery
 
-engine = CognitiveMemoryEngine("cme.db")   # 打开/创建本地库
+engine = CognitiveMemoryEngine("cme.db")   # 打开/创建本地库（P2 起自动从 SQLite 重建 SMAS 运行时索引）
 engine.close()                              # 关闭
 # 或用上下文管理器：
 with CognitiveMemoryEngine("cme.db") as engine:
@@ -34,17 +34,77 @@ with CognitiveMemoryEngine("cme.db") as engine:
 | `create_anchor(*, anchor_type, name, definition=None, aliases=None, parent_anchor_ids=None, related_anchor_ids=None, status=ACTIVE, anchor_id=None)` | 创建锚点。`(type,name)` 冲突 → `DuplicateError`；父/相关锚点不存在 → `ReferenceIntegrityError` |
 | `get_anchor(anchor_id)` | 读取；不存在 → `NotFoundError` |
 | `update_anchor(anchor_id, *, name=None, definition=None, aliases=None, parent_anchor_ids=None, related_anchor_ids=None, status=None)` | 更新；`None` 表示保持原值。重命名时旧名自动存入 aliases |
-| `search_anchors(*, query=None, anchor_type=None, status=None)` | 子串检索 name/definition/aliases（P1 基础检索，P2 由 SMAS 接管） |
+| `search_anchors(*, query=None, anchor_type=None, status=None)` | 子串检索 name/definition/aliases（锚点目录检索，与 SMAS 事件检索互补） |
 
 ## EventService — `engine.events`
 
 | 方法 | 说明 |
 | --- | --- |
-| `create_event(*, event_type, raw_content, normalized_content=None, source=None, occurred_at=None, recorded_at=None, anchor_ids=None, context=None, lifecycle_status=ACTIVE, validation_status=None, stance=NEUTRAL, supersedes_event_ids=None, event_id=None)` | 创建事件。单事务完成：事件落库 + 被取代事件置 `superseded` + 关系表写入 supersedes 镜像。锚点/取代目标不存在 → `ReferenceIntegrityError` |
+| `create_event(*, event_type, raw_content, normalized_content=None, source=None, occurred_at=None, recorded_at=None, anchor_ids=None, context=None, lifecycle_status=ACTIVE, validation_status=None, stance=NEUTRAL, supersedes_event_ids=None, event_id=None)` | 创建事件。单事务完成：事件落库 + 被取代事件置 `superseded` + 关系表写入 supersedes 镜像；成功后增量更新 SMAS 运行时索引。锚点/取代目标不存在 → `ReferenceIntegrityError` |
 | `get_event(event_id)` | 读取；`supersedes_event_ids` 从关系表重建 |
-| `update_event(event_id, **updates)` | 只允许 `normalized_content` / `anchor_ids` / `context` / `lifecycle_status` / `validation_status` / `stance`。身份字段（raw_content、event_type、source、occurred_at、recorded_at、supersedes_event_ids）→ `ImmutableError` |
-| `search_events(*, event_type=None, anchor_id=None, lifecycle_status=None, validation_status=None, occurred_after=None, occurred_before=None, query=None, limit=None)` | P1 基础 SQL 检索；只返回事件，不断言关系。P2 由 SMAS 接管 |
+| `update_event(event_id, **updates)` | 只允许 `normalized_content` / `anchor_ids` / `context` / `lifecycle_status` / `validation_status` / `stance`。身份字段（raw_content、event_type、source、occurred_at、recorded_at、supersedes_event_ids）→ `ImmutableError`。成功后重新提取维度，索引同步 |
+| `search_events(...)` | 平面 SQL 检索（无断言关系的兜底通道）；多维关联检索请用 `engine.smas` |
 | `get_relations(event_id, *, direction="both")` | 事件的关系列表；`direction ∈ outgoing / incoming / both` |
+
+## SmasService — `engine.smas`（P2）
+
+稀疏多维关联空间：运行时 posting list 索引 + 两阶段查询 + 候选关联扩展。
+
+### 维度模型（规格 4.2）
+
+| 维度名 | 取值 | 来源 |
+| --- | --- | --- |
+| `anchor:<anchor_type>` | `anc_*` | 事件的每个锚点按其类型分桶（topic/domain/role/scenario/...） |
+| `event_type` | observation/judgment/... | 认知类型 |
+| `source_type` | user_input/... | 事件来源 |
+| `context:<key>` | 离散标识值 | 结构化情境中"键像标识符、值像标识符"的条目（如 `project_id: proj-alpha`）；自由文本永不入索引 |
+
+时间**不是** SMAS 维度（高基数，规格 4.2-C），由查询层过滤。
+
+### query — 多维集合查询（两阶段）
+
+```python
+from cme import SmasQuery
+
+result = engine.smas.query(
+    SmasQuery(
+        include=[("anchor:topic", topic.anchor_id), ("anchor:domain", domain.anchor_id)],  # AND
+        any_of=[("anchor:role", r1.anchor_id), ("anchor:scenario", s.anchor_id)],           # OR
+        exclude=[("event_type", "question")],                                                # NOT
+        occurred_after=dt, occurred_before=dt,   # 时间窗口（查询层，非哈希维度）
+        lifecycle_status="active",               # 默认只看活跃事件；None 放开
+        context_filters={"project_id": "proj-alpha"},  # 结构化情境等值过滤
+        min_hits=2,                              # 命中维度数下限（跨维度发现调参）
+        limit=50,
+    )
+)
+result.hits[0].event          # 完整 CognitiveEvent（可追溯）
+result.hits[0].hit_dimensions # 命中的维度键（证据）
+result.hits[0].hit_count      # 命中维度数（排序依据，非因果强度）
+result.candidates_total       # Phase 1 候选数（过滤前）
+result.truncated              # limit 截断标记
+```
+
+排序规则：命中维度数降序 → 时间近因 → ID 稳定排序。**命中数只表示维度重叠度，不表示因果或逻辑正确性**（规格 4.5）。
+
+### expand — 候选关联扩展（跨维度发现）
+
+```python
+expansion = engine.smas.expand(seed_event_id, limit=50)
+expansion.seed_dimensions   # 种子事件的全部维度键
+expansion.hits              # 其他事件按共享维度数排序（种子排除在外）
+```
+
+以种子事件的**全部维度**为查询面，发现与其多维交叉的其他事件——包括不共享任何主题标签、但领域/角色/场景/认知类型重叠的事件。**expand 只产生候选，不写任何关系**；确认必须显式走 `RelationService.create_relation`（规格 4.7）。
+
+### rebuild / stats — 索引维护
+
+| 方法 | 说明 |
+| --- | --- |
+| `rebuild()` | 从 SQLite 全量重建运行时索引，返回索引事件数。引擎打开时自动执行；写入路径增量维护与重建结果可证明等价（测试保证） |
+| `stats()` | `indexed_events` / `dimension_values` / `dimensions` 运行时统计 |
+
+SQLite 是唯一事实存储，内存 posting list 随时可丢弃、可重建（规格 4.6）。
 
 ## RelationService — `engine.relations`
 
@@ -56,7 +116,7 @@ with CognitiveMemoryEngine("cme.db") as engine:
 | `list_relations_for_event(event_id, *, direction="both", relation_type=None)` | 某事件的关系 |
 | `list_relations(*, relation_type=None, confirmation_status=None)` | 全库关系过滤查询 |
 
-> SMAS（P2）发现的候选关系以 `confirmation_status=unconfirmed` 写入，经用户/Agent 确认后才算已确认事实——"候选不得自动成为已确认关系"。
+> SMAS 发现的候选关系**不会自动写入**本表；把候选转为事实的唯一途径是显式调用 `create_relation`（通常以 `unconfirmed` 起步），经用户/Agent 确认——"候选不得自动成为已确认关系"（规格 15.2-5）。
 
 ## PathService — `engine.paths`
 

@@ -117,6 +117,17 @@ class AnchorRepository(BaseRepository):
         rows = self._query_all(sql, tuple(params))
         return [self._to_model(row) for row in rows]
 
+    def iter_anchor_types(self):
+        """Stream (anchor_id, anchor_type) for all anchors (SMAS rebuild).
+
+        anchor_type is immutable per anchor id, so consumers may cache the
+        mapping for the lifetime of the process.
+        """
+        for row in self._query_all(
+            "SELECT anchor_id, anchor_type FROM anchors ORDER BY anchor_id"
+        ):
+            yield row["anchor_id"], row["anchor_type"]
+
     def _to_model(self, row) -> GlobalAnchor:
         return GlobalAnchor(
             anchor_id=row["anchor_id"],

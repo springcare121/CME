@@ -8,7 +8,7 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 
 - **认知事件是记忆的事实**——事件一经创建，原始内容不可篡改；修正必须通过新事件显式取代旧事件（supersedes），历史永远可追溯。
 - **路径是认知的组织**——同一批事件可以在不同路径中以不同顺序、不同解释被组织，且路径的每次结构变更都保存为不可变的版本快照。
-- **关联空间是发现的机制**（P2，SMAS）——通过多维度锚点发现相关事件，但候选关系必须经过确认才能成为事实。
+- **关联空间是发现的机制**（P2，SMAS）——通过多维度锚点（领域/角色/场景/主题/认知类型…）定位与关联事件，能发现单一维度检索发现不了的跨维度关联；但候选关系必须经过确认才能成为事实。
 - **缺口检测是质量检查**（P4，Gap Detector）——用可复现的规则发现记忆中的断链、未解问题和矛盾。
 
 ## 当前状态
@@ -16,13 +16,15 @@ CME 把"记忆"当作一等公民来管理：不只是一堆可检索的文本�
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | **P1** | 核心数据模型 + SQLite Repository + 服务层 | ✅ 已完成 |
-| P2 | SMAS 多维度关联空间 | 计划中 |
+| **P2** | SMAS 多维稀疏关联空间 | ✅ 已完成 |
 | P3 | Logical Chain Engine（路径 CRUD/分支/汇聚/历史） | 计划中 |
 | P4 | Cognitive Gap Detector | 计划中 |
 | P5 | CLI / HTTP API / MCP Server / 导入导出 | 计划中 |
 | P6 | Agent Skill + 端到端闭环 | 计划中 |
 
-P1 交付内容：锚点、认知事件、事件关系、路径、路径节点、路径版本六个核心对象；完整的数据校验层；SQLite 持久化；服务层门面 `CognitiveMemoryEngine`；单元 + 集成 + 正式验收测试套件。
+P1 交付：锚点、认知事件、事件关系、路径、路径节点、路径版本六个核心对象；完整数据校验层；SQLite 持久化（外键 + 部分唯一索引 + CHECK 双层约束）；服务层门面 `CognitiveMemoryEngine`。
+
+P2 交付：SMAS 运行时 posting list 索引（维度 = `anchor:<type>` / `event_type` / `source_type` / `context:<key>`）；AND/OR/NOT 集合运算与命中维度统计；两阶段查询（候选生成 → 时间/生命周期/情境过滤排序）；`expand` 跨维度候选关联扩展；SQLite → 运行时索引的完整重建（增量维护与重建可证明等价）。
 
 ## 安装
 
@@ -39,26 +41,47 @@ pip install -e ".[dev]"
 ## 快速上手
 
 ```python
-from cme import CognitiveMemoryEngine
+from cme import CognitiveMemoryEngine, SmasQuery
 
 engine = CognitiveMemoryEngine("cme.db")
 
-# 1. 创建语义锚点（全局复用的身份对象）
-anchor = engine.anchors.create_anchor(anchor_type="topic", name="记忆工程")
+# 1. 创建语义锚点（全局复用的身份对象，多种类型 = 多个维度）
+topic = engine.anchors.create_anchor(anchor_type="topic", name="风险建模")
+domain = engine.anchors.create_anchor(anchor_type="domain", name="金融")
 
-# 2. 记录认知事件
+# 2. 记录认知事件（锚点 + 结构化情境）
 event = engine.events.create_event(
     event_type="observation",
-    raw_content="CME 把认知事件作为记忆事实存储",
-    anchor_ids=[anchor.anchor_id],
+    raw_content="信贷利差模型的风险集中在尾部",
+    anchor_ids=[topic.anchor_id, domain.anchor_id],
+    context={"project_id": "proj-alpha"},
 )
 
-# 3. 将事件组织成逻辑路径，并保存版本快照
-path = engine.paths.create_path(name="CME 设计复盘")
-node = engine.paths.create_node(path_id=path.path_id, event_id=event.event_id)
-version = engine.paths.add_version(path.path_id, node_ids=[node.node_id])
+# 3. SMAS：多维定位（AND / OR / NOT / 命中统计 / 时间窗口）
+result = engine.smas.query(
+    SmasQuery(
+        include=[("anchor:domain", domain.anchor_id)],
+        any_of=[("anchor:topic", topic.anchor_id), ("event_type", "judgment")],
+        occurred_after="2026-11-01",
+    )
+)
+for hit in result.hits:
+    print(hit.hit_count, hit.hit_dimensions, hit.event.raw_content)
 
-# 4. 事件写错了？创建修正事件显式取代它（原始记录永不篡改）
+# 4. SMAS：跨维度候选关联——发现与种子事件多维交叉的其他事件，
+#    即使它们连一个共同主题都没有；候选不会自动写入任何关系。
+expansion = engine.smas.expand(event.event_id)
+
+# 5. 把候选确认为事实必须显式建关系（通常 unconfirmed 起步）
+if expansion.hits:
+    top = expansion.hits[0]
+    engine.relations.create_relation(
+        relation_type="related_to",
+        from_event_id=event.event_id,
+        to_event_id=top.event.event_id,
+    )
+
+# 6. 事件写错了？创建修正事件显式取代它（原始记录永不篡改）
 revision = engine.events.create_event(
     event_type="revision",
     raw_content="（更正后的表述）",
@@ -73,9 +96,25 @@ engine.close()
 
 ```bash
 pip install -e ".[dev]"
-pytest                    # 全部测试
-pytest tests/integration/test_acceptance.py   # P1 验收标准（六条）
+pytest                                  # 全部测试（144 项）
+pytest tests/integration/test_acceptance.py            # P1 验收标准（六条）
+pytest tests/integration/test_smas_expand.py           # P2 核心价值：跨维度关联发现
 ```
+
+## P2 规模基准（12,000 事件，规格 14）
+
+在单进程 SQLite + 运行时内存索引上（详见 `docs/architecture.md` 3.6）：
+
+| 指标 | 结果（云沙箱） |
+| --- | --- |
+| 12k 事件写入（含增量索引维护） | ~2.6s（WAL + 批量事务，≈4,600 条/s） |
+| 索引全量重建（12k 事件） | ~0.6s |
+| 多维 AND 查询（3 维交集） | <2ms |
+| OR（4 维并集，~2k 命中） | <3ms |
+| expand 候选扩展（种子 6 维） | <10ms |
+| 峰值内存 | ~120 MB |
+
+哈希入口查找是平均 O(1)，但查询总成本由集合交并的实际命中规模决定；SMAS 不宣称整体查询 O(1)（规格 14.3）。
 
 ## 项目结构
 
@@ -88,21 +127,26 @@ src/cme/
 │   │   ├── anchor.py          #   全局锚点
 │   │   ├── event.py           #   认知事件
 │   │   ├── event_relation.py  #   事件间全局关系
-│   │   ├── path.py           #   路径（注册表）
-│   │   ├── path_node.py      #   路径节点（事件引用）
+│   │   ├── path.py            #   路径（注册表）
+│   │   ├── path_node.py       #   路径节点（事件引用）
 │   │   ├── path_version.py    #   路径版本快照 + 关系边
 │   │   └── ids.py             #   ID 前缀 + ULID 生成
+│   ├── smas/                  # 稀疏多维关联空间（P2）
+│   │   ├── dimensions.py      #   维度提取（离散语义维度 + 结构化情境）
+│   │   ├── posting.py         #   运行时 posting list 索引
+│   │   ├── query.py           #   SmasQuery / SmasHit / SmasResult
+│   │   └── service.py         #   查询、候选扩展、重建
 │   └── services/              # 业务规则（唯一写入口）
 │       ├── anchor_service.py
-│       ├── event_service.py
+│       ├── event_service.py   #   写成功后增量维护 SMAS 索引
 │       ├── relation_service.py
 │       └── path_service.py
 └── storage/
     ├── sqlite/                # 连接封装 + DDL
     └── repositories/          # 持久化（SQL 全部在这里）
 tests/
-├── unit/                      # 模型与 ID 校验
-└── integration/               # 服务层 + 正式验收套件
+├── unit/                      # 模型、ID、posting list、维度提取
+└── integration/               # 服务层、SMAS 查询/重建/扩展 + 正式验收套件
 docs/
 ├── architecture.md
 ├── data-model.md
@@ -111,9 +155,10 @@ docs/
 
 ## 设计约束（为什么用起来"有规矩"）
 
-- **单一事实来源**：事件原始内容只在事件对象上；事件间的全局演进关系（supersedes）只存关系表；路径主干顺序只在版本快照的 `node_ids` 里。
+- **单一事实来源**：事件原始内容只在事件对象上；事件间的全局演进关系（supersedes）只存关系表；路径主干顺序只在版本快照的 `node_ids` 里；SMAS 运行时索引只是 SQLite 事实的投影，随时可丢弃重建。
 - **不可变优先**：事件身份字段、路径版本快照一经写入不可修改；修正 = 新事件 + 显式取代。
 - **引用完整性**：服务层与数据库外键双层校验，悬空引用无法写入。
+- **候选 ≠ 事实**：SMAS 发现的关联只进候选列表，确认是独立的显式步骤（`unconfirmed` → `confirmed`）。
 - **业务逻辑单点实现**：CLI / HTTP API / MCP Server（P5）全部复用同一个服务层，不各自实现规则。
 
 详见 [docs/architecture.md](docs/architecture.md) 与 [docs/data-model.md](docs/data-model.md)。

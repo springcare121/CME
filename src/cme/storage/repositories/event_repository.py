@@ -8,14 +8,19 @@ relation store) and reconstructed when an event is read.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from cme.core.exceptions import NotFoundError
 from cme.core.models.event import CognitiveEvent
 from cme.core.models.utils import parse_dt, to_iso_z
+from cme.core.smas.dimensions import SmasEntry
 from cme.storage.repositories.base import BaseRepository, dumps, loads
 
 _SUPERSEDES_TYPE = "supersedes"
+
+# Stay far below SQLite's bound-variable limit for IN (...) batching.
+_ID_CHUNK_SIZE = 500
 
 
 class EventRepository(BaseRepository):
@@ -60,6 +65,60 @@ class EventRepository(BaseRepository):
         if event is None:
             raise NotFoundError("CognitiveEvent", event_id)
         return event
+
+    def get_by_ids(self, event_ids: Iterable[str]) -> list[CognitiveEvent]:
+        """Load full event models for many ids (order preserved, unknown ids skipped).
+
+        Used by SMAS phase 2 to make every query result traceable back to
+        complete cognitive events.
+        """
+        ids: list[str] = []
+        for event_id in event_ids:
+            if event_id not in ids:
+                ids.append(event_id)
+        rows: list = []
+        for start in range(0, len(ids), _ID_CHUNK_SIZE):
+            chunk = ids[start : start + _ID_CHUNK_SIZE]
+            placeholders = ",".join("?" * len(chunk))
+            chunk_rows = self._query_all(
+                f"SELECT * FROM events WHERE event_id IN ({placeholders})",
+                tuple(chunk),
+            )
+            rows.extend(chunk_rows)
+        by_id = {row["event_id"]: row for row in rows}
+        ordered = [by_id[event_id] for event_id in ids if event_id in by_id]
+        return self._assemble_many(ordered)
+
+    def get_projection_map(
+        self, event_ids: Iterable[str]
+    ) -> dict[str, tuple[str, str, dict]]:
+        """Lightweight event projection for SMAS ranking (no model assembly).
+
+        Returns event_id -> (lifecycle_status, occurred_at ISO string,
+        context dict). Carries exactly what candidate ranking needs after
+        the posting-list stage: mutable status, timestamp filters and
+        structured context checks, straight from the authoritative store
+        (lifecycle is deliberately not an index dimension, spec 4.2-C).
+        """
+        ids: list[str] = list(dict.fromkeys(event_ids))
+        projection: dict[str, tuple[str, str, dict]] = {}
+        for start in range(0, len(ids), _ID_CHUNK_SIZE):
+            chunk = ids[start : start + _ID_CHUNK_SIZE]
+            placeholders = ",".join("?" * len(chunk))
+            rows = self._query_all(
+                "SELECT event_id, lifecycle_status, occurred_at, context "
+                f"FROM events WHERE event_id IN ({placeholders})",
+                tuple(chunk),
+            )
+            for row in rows:
+                raw_context = row["context"]
+                context = loads(raw_context, {})
+                projection[row["event_id"]] = (
+                    row["lifecycle_status"],
+                    row["occurred_at"],
+                    context,
+                )
+        return projection
 
     def exists(self, event_id: str) -> bool:
         return (
@@ -108,11 +167,10 @@ class EventRepository(BaseRepository):
         query: str | None = None,
         limit: int | None = None,
     ) -> list[CognitiveEvent]:
-        """Basic SQL filtering for P1.
+        """Basic SQL filtering (plain event search).
 
-        Two-phase candidate generation / filtering & ranking via SMAS
-        arrives in P2; this method keeps a simple, traceable query and
-        must never invent logical relations between results.
+        This stays independent from SMAS: results are plain events with
+        no asserted relations between them.
         """
         sql = "SELECT e.* FROM events e"
         where: list[str] = []
@@ -152,6 +210,33 @@ class EventRepository(BaseRepository):
         rows = self._query_all(sql, tuple(params))
         return self._assemble_many(rows)
 
+    def iter_smas_entries(self) -> Iterator[SmasEntry]:
+        """Stream lightweight projections of all events for SMAS rebuilds.
+
+        Projects exactly the fields dimension extraction needs - no
+        content, no supersedes reconstruction - so full index rebuilds
+        stay linear and cheap. SQLite is the authoritative store; the
+        runtime posting lists are always derivable from these rows
+        (spec 4.6).
+        """
+        anchors: dict[str, list[str]] = {}
+        for row in self._query_all(
+            "SELECT event_id, anchor_id FROM event_anchors ORDER BY event_id, position"
+        ):
+            anchors.setdefault(row["event_id"], []).append(row["anchor_id"])
+
+        for row in self._query_all(
+            "SELECT event_id, event_type, source, context FROM events ORDER BY event_id"
+        ):
+            source = loads(row["source"], {})
+            yield SmasEntry(
+                event_id=row["event_id"],
+                event_type=row["event_type"],
+                source_type=source.get("source_type", ""),
+                anchor_ids=tuple(anchors.get(row["event_id"], ())),
+                context=loads(row["context"], {}),
+            )
+
     # ------------------------------------------------------------------
     # internals
 
@@ -185,20 +270,22 @@ class EventRepository(BaseRepository):
         anchors: dict[str, list[str]] = {event_id: [] for event_id in event_ids}
         supersedes: dict[str, list[str]] = {event_id: [] for event_id in event_ids}
         if event_ids:
-            placeholders = ",".join("?" * len(event_ids))
-            for r in self._query_all(
-                "SELECT event_id, anchor_id FROM event_anchors "
-                f"WHERE event_id IN ({placeholders}) ORDER BY event_id, position",
-                tuple(event_ids),
-            ):
-                anchors[r["event_id"]].append(r["anchor_id"])
-            for r in self._query_all(
-                "SELECT from_event_id, to_event_id FROM event_relations "
-                "WHERE relation_type = ? AND from_event_id IN "
-                f"({placeholders}) ORDER BY from_event_id, relation_id",
-                (_SUPERSEDES_TYPE, *event_ids),
-            ):
-                supersedes[r["from_event_id"]].append(r["to_event_id"])
+            for start in range(0, len(event_ids), _ID_CHUNK_SIZE):
+                chunk = event_ids[start : start + _ID_CHUNK_SIZE]
+                placeholders = ",".join("?" * len(chunk))
+                for r in self._query_all(
+                    "SELECT event_id, anchor_id FROM event_anchors "
+                    f"WHERE event_id IN ({placeholders}) ORDER BY event_id, position",
+                    tuple(chunk),
+                ):
+                    anchors[r["event_id"]].append(r["anchor_id"])
+                for r in self._query_all(
+                    "SELECT from_event_id, to_event_id FROM event_relations "
+                    "WHERE relation_type = ? AND from_event_id IN "
+                    f"({placeholders}) ORDER BY from_event_id, relation_id",
+                    (_SUPERSEDES_TYPE, *chunk),
+                ):
+                    supersedes[r["from_event_id"]].append(r["to_event_id"])
         return [
             self._to_model(row, anchors[row["event_id"]], supersedes[row["event_id"]])
             for row in rows

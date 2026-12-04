@@ -21,6 +21,7 @@ class Database:
 
     def __init__(self, path: str) -> None:
         self.path = path
+        self._txn_depth = 0
         try:
             self._conn = sqlite3.connect(path, isolation_level=None)
         except sqlite3.Error as exc:
@@ -74,8 +75,23 @@ class Database:
         multi-step writes never leave partially applied state
         (spec section 9.2: imports must not break references by
         partial success - the same guarantee applies to all writes).
+
+        Reentrant: nested ``transaction()`` calls join the outermost
+        transaction (no-op inside); an inner exception rolls the whole
+        outer transaction back. This lets callers batch many service
+        calls into one bulk transaction (e.g. ingestion) while each
+        service call keeps its own transactional semantics when invoked
+        standalone.
         """
+        if self._txn_depth > 0:
+            self._txn_depth += 1
+            try:
+                yield
+            finally:
+                self._txn_depth -= 1
+            return
         self._conn.execute("BEGIN IMMEDIATE")
+        self._txn_depth = 1
         try:
             yield
         except BaseException:
@@ -86,6 +102,8 @@ class Database:
             raise
         else:
             self._conn.execute("COMMIT")
+        finally:
+            self._txn_depth = 0
 
     def close(self) -> None:
         try:

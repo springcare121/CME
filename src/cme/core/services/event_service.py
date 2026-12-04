@@ -10,6 +10,9 @@ Key rules implemented here:
   transaction (spec 2.3, 3.2.5, 3.2.6).
 - Events are independent of paths; one event may be referenced by many
   path nodes (spec 3.2.7).
+- Every successful write keeps the runtime SMAS index in sync
+  incrementally; the index itself is derivable from SQLite at any time
+  (spec 4.6).
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from cme.core.models.event_relation import (
 from cme.core.models.ids import IDPrefix, new_id, validate_id
 from cme.core.models.utils import utc_now
 from cme.core.services.common import build_model, ensure_ids_exist, enum_value
+from cme.core.smas.service import SmasService
 from cme.storage.repositories.anchor_repository import AnchorRepository
 from cme.storage.repositories.event_relation_repository import (
     EventRelationRepository,
@@ -68,10 +72,12 @@ class EventService:
         events: EventRepository,
         anchors: AnchorRepository,
         relations: EventRelationRepository,
+        smas: SmasService | None = None,
     ) -> None:
         self._events = events
         self._anchors = anchors
         self._relations = relations
+        self._smas = smas
 
     def create_event(
         self,
@@ -145,6 +151,9 @@ class EventService:
             for target_id in event.supersedes_event_ids:
                 self._mark_superseded(target_id)
                 self._mirror_supersedes(event.event_id, target_id)
+
+        if self._smas is not None:
+            self._smas.index_event(event)
         return event
 
     def get_event(self, event_id: str) -> CognitiveEvent:
@@ -183,6 +192,11 @@ class EventService:
         data["updated_at"] = utc_now()
         updated = build_model(CognitiveEvent, data)
         self._events.update(updated)
+
+        if self._smas is not None:
+            # anchor_ids / context are mutable -> re-extract dimensions.
+            # add() replaces the event's postings atomically.
+            self._smas.index_event(updated)
         return updated
 
     def search_events(
@@ -197,11 +211,11 @@ class EventService:
         query: str | None = None,
         limit: int | None = None,
     ) -> list[CognitiveEvent]:
-        """Basic SQL search over the event pool (P1).
+        """Basic SQL search over the event pool.
 
-        Candidate generation and ranking via SMAS arrive in P2. Results
-        are plain events; this method never asserts logical relations
-        between them.
+        Multidimensional associative queries live in SMAS
+        (``engine.smas``); this method remains the plain, traceable SQL
+        filter and never asserts logical relations between results.
         """
         return self._events.search(
             event_type=enum_value(event_type) if event_type is not None else None,

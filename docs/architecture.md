@@ -1,24 +1,27 @@
-# CME 架构说明（P1）
+# CME 架构说明（P1 + P2）
 
 ## 1. 分层结构
 
 ```
-              ┌────────────────────────────┐
-              │  P5: CLI / HTTP / MCP      │  ← 只做协议转换，不写业务规则
-              ├────────────────────────────┤
-              │  CognitiveMemoryEngine     │  ← 门面：组装存储 + 服务
-              ├────────────────────────────┤
-              │  services/  业务规则层      │  ← 唯一写入口：校验、不可变性、事务
-              ├────────────────────────────┤
-              │  repositories/  持久化层   │  ← SQL 全部在这里，无业务规则
-              ├────────────────────────────┤
-              │  models/  数据模型层        │  ← Pydantic 校验，结构约束
-              └────────────────────────────┘
+              ┌────────────────────────────────┐
+              │  P5: CLI / HTTP / MCP          │  ← 只做协议转换，不写业务规则
+              ├────────────────────────────────┤
+              │  CognitiveMemoryEngine         │  ← 门面：组装存储 + 服务 + SMAS 索引
+              ├────────────────────────────────┤
+              │  services/  业务规则层          │  ← 唯一写入口：校验、不可变性、事务
+              ├──────────────────────────┬─────┤
+              │  smas/  运行时关联空间(P2) │索引hook↑ 服务层写成功后同步更新
+              │  （posting list，可重建）  │     │
+              ├──────────────────────────┴─────┤
+              │  repositories/  持久化层       │  ← SQL 全部在这里，无业务规则
+              ├────────────────────────────────┤
+              │  models/  数据模型层            │  ← Pydantic 校验，结构约束
+              └────────────────────────────────┘
                         ↓
-                  SQLite 单文件库
+                  SQLite 单文件库（唯一事实存储）
 ```
 
-依赖方向严格自上而下；模型层不依赖存储，存储不依赖服务。
+依赖方向严格自上而下；模型层不依赖存储，存储不依赖服务。SMAS 运行时索引是 SQLite 事实的**可丢弃缓存**：写入时由服务层增量维护，任何时候可以从 SQLite 完整重建（规格 4.6）。
 
 ## 2. 单一事实来源（核心设计决策）
 
@@ -31,6 +34,7 @@
 | 路径的补充节点 | `path_versions.additional_node_ids` | 通过 branches_to / converges_to 边挂到主干 |
 | 路径内部关系 | `path_versions.path_edges` | 只描述版本内节点间的边，不定义主干顺序 |
 | 路径的完整历史 | `path_versions`（版本快照，只增不改） | 修改路径 = 新增版本快照，永不覆盖旧版本 |
+| 事件与维度的关联 | `events` + `event_anchors` + `context` 列 | SMAS 运行时索引只是其投影，无独立事实 |
 
 ## 3. 关键机制
 
@@ -67,12 +71,20 @@
 - CLI / HTTP API / MCP Server（P5）必须调用 services，不允许各自实现业务规则（约束 15.2-11）。
 - 所有"业务规则"（不可变性、引用完整性、重复检查、结构约束）都在 services + models 两层完成，Repository 只做存取。
 
-## 4. P1 之外预留的扩展点
+### 3.6 SMAS：持久化数据与运行时索引的分离（P2）
+
+- **运行时结构**：内存中 `posting_list[(dimension, value)] -> set[event_id]`（规格 4.3 MVP 形态），反向表 `event_id -> dimension keys` 支持单事件 O(维度数) 的增量更新。
+- **维度模型**：`anchor:<anchor_type>`（按锚点类型分桶，这使 domain/role/scenario/topic 成为互相独立又可组合的轴）、`event_type`、`source_type`、`context:<key>`（仅结构化离散值；自由文本永不做基础哈希键，规格 4.2-B/D）。时间戳不做维度（高基数，规格 4.2-C），由查询层过滤。
+- **两阶段查询**（规格 4.5）：Phase 1 在 posting list 上做 AND/OR/NOT 集合运算产出候选与命中维度；Phase 2 用时间窗口、生命周期、结构化情境过滤并按命中维度数排序。哈希入口查找是平均 O(1)，但整个查询的成本由集合交并的实际命中规模决定，不得宣称"SMAS 查询 O(1)"（规格 14.3）。
+- **增量与重建等价**：`EventService` 写成功后调用 `index_event`/`deindex_event` 增量维护；`SmasService.rebuild()` 从 SQLite（`events` + `event_anchors` + `anchors` 轻量投影，不装配完整模型）全量重建。测试用 snapshot 对比证明两条路径产生完全一致的索引（规格 4.6 可重复性）。引擎打开时自动重建。
+- **发现的边界**（规格 4.7）：`expand` 按共享维度数为种子事件发现候选关联——它能找到不共享任何 topic、但在领域/角色/场景/认知类型多维交叉的事件；但它**只返回候选与命中维度证据**，绝不写关系表。确认是独立的显式步骤（`RelationService.create_relation`）。
+
+## 4. 后续阶段预留的扩展点
 
 | 预留 | 位置 |
 | --- | --- |
-| SMAS（P2） | `EventService.search_events` 是 P1 的基础检索，P2 换成 posting list 实现；`event_anchors` 表的按锚点索引结构直接可复用 |
 | 逻辑链引擎（P3） | `PathService.add_version` 是所有结构变更的底座；分支/汇聚/重排在其上叠加 |
+| 缺口对象（P4） | `gap_` 前缀已预留；Gap Detector 规则可复用 SMAS 候选生成做输入 |
 | 情境对象（P2/P4） | `ctx_` 前缀已在 ID 规范中预留 |
-| 缺口对象（P4） | `gap_` 前缀已预留 |
-| 导入批次（P5.4） | `imp_` 前缀已预留；`schema_version`（PRAGMA user_version）为后续迁移做准备 |
+| 导入批次（P5.4） | `imp_` 前缀已预留；导入后调用 `smas.rebuild()` 即可同步索引；`schema_version`（PRAGMA user_version）为后续迁移做准备 |
+| 索引性能（P2+） | MVP 全量重建已满足 10k 规模（见 README 基准）；更大规模可考虑 WAL + 批量事务写、posting list 持久化镜像加速启动 |

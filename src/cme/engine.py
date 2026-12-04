@@ -2,6 +2,11 @@
 
 CLI, HTTP API and MCP Server (P5) must go through these services -
 never around them (spec 7.3, 15.2-11).
+
+The runtime SMAS index lives next to the services: every write through
+EventService keeps it incrementally consistent, and it is fully rebuilt
+from SQLite (the authoritative store) when the engine is opened
+(spec 4.6).
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ from cme.core.services.anchor_service import AnchorService
 from cme.core.services.event_service import EventService
 from cme.core.services.path_service import PathService
 from cme.core.services.relation_service import RelationService
+from cme.core.smas import PostingListIndex, SmasService
 from cme.storage.repositories import (
     AnchorRepository,
     EventRelationRepository,
@@ -30,6 +36,7 @@ class CognitiveMemoryEngine:
         engine = CognitiveMemoryEngine("cme.db")
         anchor = engine.anchors.create_anchor(anchor_type="topic", name="X")
         event = engine.events.create_event(event_type="observation", raw_content="...")
+        result = engine.smas.query(SmasQuery(include=[("anchor:topic", anchor.anchor_id)]))
     """
 
     def __init__(self, db_path: str | Path = "cme.db") -> None:
@@ -41,12 +48,21 @@ class CognitiveMemoryEngine:
         node_repo = PathNodeRepository(self._db)
         version_repo = PathVersionRepository(self._db)
 
+        smas_index = PostingListIndex()
+        self.smas: SmasService = SmasService(smas_index, event_repo, anchor_repo)
+
         self.anchors: AnchorService = AnchorService(anchor_repo)
-        self.events: EventService = EventService(event_repo, anchor_repo, relation_repo)
+        self.events: EventService = EventService(
+            event_repo, anchor_repo, relation_repo, smas=self.smas
+        )
         self.relations: RelationService = RelationService(relation_repo, event_repo)
         self.paths: PathService = PathService(
             path_repo, node_repo, version_repo, event_repo, anchor_repo
         )
+
+        # The runtime index is a cache over the persistent facts: rebuild
+        # it from SQLite so a freshly opened engine is immediately queryable.
+        self.smas.rebuild()
 
     @property
     def database(self) -> Database:
