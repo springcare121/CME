@@ -45,6 +45,7 @@ class Database:
             self._conn.execute(statement)
         current_version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if current_version < SCHEMA_VERSION:
+            self._migrate_event_relations_confirmation()
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @property
@@ -69,6 +70,22 @@ class Database:
             os.replace(dest, dest_path)
         except (sqlite3.Error, OSError) as exc:
             raise StorageError(f"backup to {dest_path!r} failed: {exc}") from exc
+
+    def _migrate_event_relations_confirmation(self) -> None:
+        """v4 -> v5: add confirmed_by / confirmed_at to event_relations.
+
+        Schema statements use CREATE TABLE IF NOT EXISTS, so existing
+        stores never pick up new columns; backfill them explicitly.
+        """
+        cols = {
+            row[1] for row in
+            self._conn.execute("PRAGMA table_info(event_relations)").fetchall()
+        }
+        for col in ("confirmed_by", "confirmed_at"):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE event_relations ADD COLUMN {col} TEXT"
+                )
 
     @property
     def schema_version(self) -> int:

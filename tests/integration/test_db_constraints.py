@@ -189,7 +189,7 @@ def test_event_relations_pk_unique(seeded):
     s = seeded
     _reject(
         s["engine"],
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             s["relation"].relation_id,
             "contradicts",
@@ -209,7 +209,7 @@ def test_event_relations_fk_from(seeded):
     s = seeded
     _reject(
         s["engine"],
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         ("rel_probe", "supports", "evt_ghost", s["e1"].event_id, "user", "unconfirmed", "[]", None, T, T),
     )
 
@@ -218,7 +218,7 @@ def test_event_relations_fk_to(seeded):
     s = seeded
     _reject(
         s["engine"],
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         ("rel_probe", "supports", s["e1"].event_id, "evt_ghost", "user", "unconfirmed", "[]", None, T, T),
     )
 
@@ -227,7 +227,7 @@ def test_event_relations_unique_triple(seeded):
     s = seeded
     _reject(
         s["engine"],
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             "rel_probe",
             s["relation"].relation_type,
@@ -248,7 +248,7 @@ def test_event_relations_reverse_direction_allowed(seeded):
     # (from, to, relation_type), so the reverse direction must be accepted.
     s = seeded
     s["engine"].database.execute(
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             "rel_probe",
             s["relation"].relation_type,
@@ -273,7 +273,7 @@ def test_event_relations_different_type_allowed(seeded):
     # Same (from, to) pair with a different relation type is an independent fact.
     s = seeded
     s["engine"].database.execute(
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (
             "rel_probe",
             "causes",
@@ -300,6 +300,6 @@ def test_event_relations_self_loop_rejected_by_db(seeded):
     s = seeded
     _reject(
         s["engine"],
-        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO event_relations (relation_id, relation_type, from_event_id, to_event_id, source, confirmation_status, evidence, annotation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
         ("rel_probe", "related_to", s["e1"].event_id, s["e1"].event_id, "user", "unconfirmed", "[]", None, T, T),
     )

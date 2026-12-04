@@ -24,7 +24,7 @@ class TestHealthAndAnchors:
     def test_health(self, client):
         body = client.get("/health").json()
         assert body["ok"] is True
-        assert body["schema_version"] == 4
+        assert body["schema_version"] == 5
 
     def test_anchor_crud_round(self, client):
         created = client.post(
@@ -118,12 +118,21 @@ class TestEventsAndRelations:
         ).json()
         assert relation["confirmation_status"] == "unconfirmed"
 
-        confirmed = client.patch(
-            f"/relations/{relation['relation_id']}",
-            json={"confirmation_status": "confirmed", "annotation": "reviewed"},
+        confirmed = client.post(
+            f"/relations/{relation['relation_id']}/confirm",
+            json={"confirmed_by": "user:kaiven", "note": "reviewed"},
         )
         assert confirmed.status_code == 200
         assert confirmed.json()["confirmation_status"] == "confirmed"
+        assert confirmed.json()["confirmed_by"] == "user:kaiven"
+
+        # the generic patch channel can no longer touch confirmation
+        # status - agents must not smuggle their own judgement through
+        refused = client.patch(
+            f"/relations/{relation['relation_id']}",
+            json={"confirmation_status": "unconfirmed"},
+        )
+        assert refused.status_code == 422
 
         listed = client.get(f"/events/{b['event_id']}/relations")
         assert relation["relation_id"] in [r["relation_id"] for r in listed.json()]

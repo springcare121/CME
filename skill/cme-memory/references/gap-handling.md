@@ -6,7 +6,7 @@
 用户回答了 gap 指向的问题
    ↓ 1. create_event —— 回答作为新认知事件（逐字，纪律 1 捕获协议）
    ↓ 2. 若用户确认了与原问题的关系：
-        create_relation (responds_to, confirmed)  → 下一轮 recheck 时 auto_resolved
+        create_relation (responds_to, 候选) → 用户表态后 confirm_relation (confirmed_by=真实确认人)  → 下一轮 recheck 时 auto_resolved
    ↓ 3. 若用户澄清了路径：
         update_path（新版本快照）
    ↓ 4. update_gap_status —— 用户决定的处理状态

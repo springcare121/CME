@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from cme.core.exceptions import (
     CMEError,
+    CMEValidationError,
     ConstraintViolationError,
     NotFoundError,
 )
@@ -63,7 +64,7 @@ def create_app(db_path: str | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Cognitive Memory Engine",
-        version="0.1.0",
+        version="1.0.0",
         description="Local-first cognitive memory for agents (CME Core).",
         lifespan=lifespan,
     )
@@ -175,6 +176,22 @@ def create_app(db_path: str | None = None) -> FastAPI:
     def get_relation(relation_id: str):
         with state_lock:
             return dump_jsonable(app.state.engine.relations.get_relation(relation_id))
+
+    @app.post("/relations/{relation_id}/confirm")
+    def confirm_relation(relation_id: str, body: dict[str, Any]):
+        confirmed_by = (body.get("confirmed_by") or "").strip()
+        if not confirmed_by:
+            raise CMEValidationError(
+                "confirm requires confirmed_by (who actually confirmed "
+                "this relation); an agent's own judgement does not count"
+            )
+        with state_lock:
+            relation = app.state.engine.relations.confirm(
+                relation_id,
+                confirmed_by=confirmed_by,
+                note=body.get("note"),
+            )
+        return dump_jsonable(relation)
 
     @app.patch("/relations/{relation_id}")
     def update_relation(relation_id: str, body: dict[str, Any]):

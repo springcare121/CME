@@ -138,18 +138,20 @@ class TestCandidateToChainDiscipline:
         )
         assert proposal.confirmation_status == ConfirmationStatus.UNCONFIRMED
 
-        # Step 2: human confirms (the explicit judgment step).
-        confirmed = eng.relations.update_relation(
-            proposal.relation_id, confirmation_status=ConfirmationStatus.CONFIRMED
+        # Step 2: human confirms (the explicit judgment step) - through
+        # the single human-only confirm() path, with a named confirmer.
+        confirmed = eng.relations.confirm(
+            proposal.relation_id, confirmed_by="user:kaiven via chat"
         )
         assert confirmed.confirmation_status == ConfirmationStatus.CONFIRMED
-        eng.relations.create_relation(
+        assert confirmed.confirmed_by == "user:kaiven via chat"
+        candidate = eng.relations.create_relation(
             relation_type=RelationType.REFINES,
             from_event_id=j2.event_id,
             to_event_id=j3.event_id,
             source="user",
-            confirmation_status=ConfirmationStatus.CONFIRMED,
         )
+        eng.relations.confirm(candidate.relation_id, confirmed_by="user:kaiven")
 
         # Step 3: only now organize the evolution path.
         path = eng.paths.create_path_from_events(

@@ -31,6 +31,8 @@ EXPECTED_TOOLS = {
     "get_gap", "update_gap_status", "import_data",
     # P6: explicit relation creation - discipline requires a tool
     "create_relation",
+    # v1.0 confirmation boundary: human-only promotion step
+    "confirm_relation",
 }
 
 
@@ -264,7 +266,7 @@ class TestDataTools:
 
 
 class TestRelationTools:
-    def test_create_relation_needs_user_confirmation_and_evidence_discipline(self, server):
+    def test_relations_are_created_unconfirmed_and_confirm_is_a_human_step(self, server):
         async def scenario(client):
             e1 = await tool_json(client, "create_event", {
                 "event_type": "observation", "raw_content": "A happened",
@@ -272,13 +274,15 @@ class TestRelationTools:
             e2 = await tool_json(client, "create_event", {
                 "event_type": "observation", "raw_content": "B happened",
             })
-            # unconfirmed by default - candidates stay candidates
+            # created candidates are ALWAYS unconfirmed; the tool has no
+            # flag to shortcut this
             rel = await tool_json(client, "create_relation", {
                 "relation_type": "responds_to",
                 "from_event_id": e2["event_id"],
                 "to_event_id": e1["event_id"],
             })
             assert rel["confirmation_status"] == "unconfirmed"
+            assert rel["confirmed_by"] is None
             # causes without evidence is refused - temporal order is not
             # causation
             err = await client.call_tool("create_relation", {
@@ -287,14 +291,34 @@ class TestRelationTools:
                 "to_event_id": e2["event_id"],
             })
             assert err.isError and '"error"' in err.content[0].text
-            # with evidence AND explicit user confirmation it lands
-            ok = await tool_json(client, "create_relation", {
+            # confirmation is a separate human-only step; it requires a
+            # named confirmer - agent judgement does not count
+            refused = await client.call_tool("confirm_relation", {
+                "relation_id": rel["relation_id"], "confirmed_by": "  ",
+            })
+            assert refused.isError
+            confirmed = await tool_json(client, "confirm_relation", {
+                "relation_id": rel["relation_id"],
+                "confirmed_by": "user:kaiven via chat",
+                "note": "answer accepted",
+            })
+            assert confirmed["confirmation_status"] == "confirmed"
+            assert confirmed["confirmed_by"] == "user:kaiven via chat"
+            assert confirmed["confirmed_at"] is not None
+            # double confirm is refused
+            again = await client.call_tool("confirm_relation", {
+                "relation_id": rel["relation_id"],
+                "confirmed_by": "user:kaiven via chat",
+            })
+            assert again.isError
+            # the causes candidate stays a candidate until a human
+            # confirms it with evidence on record
+            rel2 = await tool_json(client, "create_relation", {
                 "relation_type": "causes",
                 "from_event_id": e1["event_id"],
                 "to_event_id": e2["event_id"],
                 "evidence": ["user linked the mechanism explicitly"],
-                "confirmed_by_user": True,
             })
-            assert ok["confirmation_status"] == "confirmed"
+            assert rel2["confirmation_status"] == "unconfirmed"
 
         run_scenario(server, scenario)

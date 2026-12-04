@@ -8,7 +8,7 @@ search_events (多维条件)
    ↓ 判断：值得呈现吗？
 向用户呈现：候选 + 证据（"这两条都挂在 X 主题、project=Y 下"）
    ↓ 用户表态
-若确认语义关系 → create_relation (confirmation_status=confirmed)
+用户确认语义关系后 → create_relation（候选）→ confirm_relation（confirmed_by 如实填写真实确认人；你的判断不算用户确认）
 若不确认 → 什么都不做（候选留在对话里，不进结构）
 ```
 
@@ -30,3 +30,4 @@ search_events (多维条件)
 - 任何 `create_relation`（supports/refines/contradicts/responds_to…）都需要用户明确表态后才执行。
 - 用户说「好像有点关系」不等于确认——追问：「要建立 supports 关系吗？」得到肯定答复再写。
 - confirmed 关系会改变 Gap Detector 的判定（例如关闭 unresolved_question），所以关系确认直接改变记忆系统的「事实」，这正是它必须留给用户的原因。
+- `confirmed_by` 是审计链的一部分：未来回看这条关系时，「谁在什么时候确认的」和关系本身一样重要。

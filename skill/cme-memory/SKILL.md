@@ -29,11 +29,14 @@ CME 的所有写入里，分两类：
 - 处理 Gap 时把**用户的回答**存为新事件
 
 **B. 认知判断**——涉及判断与结构改变，**必须用户确认后**才能执行：
-- `create_relation`（任何类型）：事件间语义关系的确认
+- `create_relation`（任何类型）：建立候选关系（创建时**永远**是 unconfirmed）
+- `confirm_relation`：把候选关系升为 confirmed——**人-专属步骤**
 - `update_gap_status` 的 confirm/dismiss/defer/resolve：处理状态是用户的决定
 - `import_data`：批量写入记忆
 
 规则：**发现候选 → 呈现证据 → 用户表态 → 才执行 B 类操作**。跳过任何一步都是违规。
+
+**确认的单一写路径与来源记录**：关系确认只有 `confirm_relation` 一条通道，且必须如实填写 `confirmed_by`（实际确认人，如 `user:开文 via chat 2026-12-04`）。**你的判断不等于用户的确认**——「这条关系看起来很合理」不是调用 `confirm_relation` 的理由，用户在对话里明确表态才是。`confirmed_by` 永远记录人，不记录你。
 
 ## 五类行为纪律
 
@@ -66,6 +69,8 @@ CME 的所有写入里，分两类：
 - 值得向用户提出的才提出（零散命中不必逐一汇报）。
 
 **红线**：**不得自动把候选关系写成 confirmed 关系**。你看到的只是「同维度命中」，语义关系（supports/refines/contradicts）必须由用户确认后经 `create_relation` 建立。发现 ≠ 证实。
+
+**两步确认**：`create_relation` 建的永远是候选（unconfirmed）；用户表态后调 `confirm_relation` 且如实填写确认人。**把你的判断冒充用户的确认填进 `confirmed_by`，是对认知记忆审计链的污染，是最严重的红线之一。**
 
 ### 3. 组织认知路径——时间先后不是因果关系
 
@@ -101,7 +106,7 @@ CME 的所有写入里，分两类：
 
 **调用序列**（依次）：
 1. 用户的回答 → `create_event` 存为**新认知事件**（逐字，回到纪律 1）；
-2. 用户确认了某关系 → `create_relation`（confirmed）；
+2. 用户确认了某关系 → `create_relation`（候选）→ `confirm_relation`（`confirmed_by` 如实填写用户）；
 3. 用户澄清了路径 → `update_path`（新版本快照）；
 4. 用户决定处理状态 → `update_gap_status`：
    - `confirmed`（值得处理）/ `dismissed`（驳回，不复活）/ `deferred`（暂缓≠解决，仍计入待处理）/ `resolved`（已解决，链接 `resolution_event_ids`）。

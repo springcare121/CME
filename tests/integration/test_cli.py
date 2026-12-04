@@ -52,7 +52,7 @@ class TestStoreCommands:
     def test_init_creates_store(self, tmp_path):
         db = tmp_path / "new.db"
         payload = out_json(invoke("--db", str(db), "init"))
-        assert payload["schema_version"] == 4
+        assert payload["schema_version"] == 5
         assert db.exists()
 
     def test_anchor_create_and_duplicate_detected(self, tmp_path):

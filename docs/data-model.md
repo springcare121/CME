@@ -46,7 +46,7 @@
 | `event_type` | 枚举 | 否 | observation / question / assumption / insight / judgment / decision / action / feedback / reflection / revision / evidence / unknown |
 | `raw_content` | str | **否** | 非空；记忆的原始事实，永不篡改 |
 | `normalized_content` | str? | 是 | 归一化表述 |
-| `source` | SourceInfo | 否 | `source_type` 非空，默认 `user_input` |
+| `source` | SourceInfo | 否 | `source_type` 非空，默认 `user_input`（推荐取值见下） |
 | `occurred_at` / `recorded_at` | datetime | 否 | occurred_at 可显式指定；recorded_at 默认当前时间 |
 | `anchor_ids` | list | 是 | `anc_` 前缀校验、拒绝重复、存在性校验；顺序保留 |
 | `context` | dict | 是 | 自由情境信息 |
@@ -61,6 +61,19 @@
 - 创建 superseding 事件时，单事务内：目标事件 `lifecycle_status → superseded`；关系表写入 `supersedes`（source=system, confirmed）镜像。
 - 读取事件时 `supersedes_event_ids` 从关系表重建（单一事实来源）。
 
+**source_type 推荐取值**（自由字符串 + 约定清单，保证可追溯与可信度分析；不设枚举以保留扩展空间）：
+
+| source_type | 语义 |
+| --- | --- |
+| `user_input` | 用户在对话中的直接表达（默认） |
+| `chat_message` | 对话消息（`source_id` 定位会话/发言人） |
+| `cron_job` | Agent 定时生成的产出（复盘提示等） |
+| `document_reference` | 外部文档引用 |
+| `business_system` | 业务系统中的记录 |
+| `imported_material` | 用户主动导入的历史材料 |
+
+来源结构化是数字记忆空间的审计基础：对话记录与自动化产出必须可区分，不同来源之间未来可做来源追溯、可信度分析和交叉验证。
+
 ## 4. EventRelation（事件间全局关系，规格 3.2.6）
 
 | 字段 | 类型 | 可变 | 约束 |
@@ -69,9 +82,11 @@
 | `relation_type` | 枚举 | 否 | supersedes / supports / contradicts / refines / responds_to / causes / related_to |
 | `from_event_id` / `to_event_id` | `evt_` | 否 | 存在性校验；禁同事件自连 |
 | `source` | 枚举 | 是 | user / agent / system |
-| `confirmation_status` | 枚举 | 是 | unconfirmed / confirmed / rejected |
+| `confirmation_status` | 枚举 | 是* | unconfirmed / confirmed / rejected（*确认走专用单一路径，见下） |
 | `evidence` | list[str] | 是 | 拒绝重复 |
 | `annotation` | str? | 是 | |
+| `confirmed_by` | str? | 随确认 | **实际确认人**（如 `user:开文 via chat 2026-12-04`）；Agent 判断不得冒充用户确认 |
+| `confirmed_at` | datetime? | 随确认 | 由 `confirm()` 写入 |
 | `created_at` / `updated_at` | datetime | | |
 
 业务规则：
@@ -79,6 +94,7 @@
 - `causes` 必须有 evidence 或 confirmed——时间先后不构成因果。
 - `(relation_type, from, to)` 三元组唯一，重复抛 `DuplicateError`。
 - `unconfirmed` 的关系是"候选事实"（为 P2 SMAS 候选关系预留落点），不计入已确认认知事实。
+- **确认边界（v1.0）**：`confirmed` 只有一条写路径——`RelationService.confirm(relation_id, confirmed_by=..., note=...)`。`confirmed_by` 必填且记录**实际确认的人**；通用 `update_relation` 通道**不能**改 `confirmation_status`（传入即抛 `CMEValidationError`），防止 Agent 把自己的判断冒充成用户的确认。只有 unconfirmed 可确认；confirmed/rejected 不可重复确认。确认人与确认时间随关系一同导出/导入（v1.0 schema，SCHEMA_VERSION=5）。
 
 数据库层强制（event_relations 表）：PK 唯一、`from/to → events` 外键、有向三元组 `UNIQUE (from_event_id, to_event_id, relation_type)`（同方向同类型不可重复；**反向关系与不同类型关系是独立事实，可并存**)、`CHECK (from_event_id <> to_event_id)` 禁自环。
 

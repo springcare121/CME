@@ -38,7 +38,7 @@ Design notes:
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA: tuple[str, ...] = (
     """
@@ -94,6 +94,8 @@ _SCHEMA: tuple[str, ...] = (
         confirmation_status TEXT NOT NULL DEFAULT 'unconfirmed',
         evidence TEXT NOT NULL DEFAULT '[]',
         annotation TEXT,
+        confirmed_by TEXT,
+        confirmed_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         UNIQUE (from_event_id, to_event_id, relation_type),

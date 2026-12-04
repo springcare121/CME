@@ -62,9 +62,13 @@ def rich_engine(tmp_path):
         relation_type="supports",
         from_event_id=j2.event_id,
         to_event_id=j1.event_id,
-        confirmation_status="unconfirmed",
         evidence=["smas:shared_dimensions=[anchor:topic, context:project_id]"],
-        annotation="candidate from SMAS, confirmed by review",
+        annotation="candidate from SMAS",
+    )
+    relation = engine.relations.confirm(
+        relation.relation_id,
+        confirmed_by="user:kaiven via chat",
+        note="confirmed by review",
     )
 
     path = engine.paths.create_path_from_events(
@@ -187,6 +191,11 @@ class TestRoundtrip:
             restored = target.relations.get_relation(relation["relation_id"])
             assert restored.confirmation_status.value == relation["confirmation_status"]
             assert restored.evidence == relation["evidence"]
+            # v1.0 confirmation boundary: WHO confirmed and WHEN survives
+            # the migration - provenance is part of the record
+            assert restored.confirmed_by == relation["confirmed_by"] == "user:kaiven via chat"
+            assert restored.confirmed_at is not None
+            assert restored.confirmed_at.isoformat().replace("+00:00", "Z") == relation["confirmed_at"] or str(restored.confirmed_at) == str(relation["confirmed_at"])
         finally:
             target.close()
 

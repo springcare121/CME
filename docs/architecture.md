@@ -188,9 +188,18 @@ Skill 不是引擎逻辑、不是庞大系统提示词，而是**可执行的工
 
 第 5 点是 Agent-independent 的核心证明：Agent 可以更换，认知记忆不失去连续性——因为纪律与数据都在引擎与 Skill 里，不在任何特定 Runtime 的实现里。
 
-### 6.3 Skill 视角反哺的接口补全
+### 6.3 确认边界（v1.0 Core 冻结前的最后一次锐化）
+
+用户验收指出：`confirmed_by_user` 布尔参数无法阻止 Agent 在无用户确认时传 true——「Agent 判断这条关系合理」与「用户已经明确确认」必须是两个层次。v1.0 落地为可执行约束：
+
+- **创建永远 unconfirmed**：`create_relation`（MCP）不再接受任何确认标志；HTTP/CLI/引擎层一致。
+- **确认是单一人-专属写路径**：`RelationService.confirm(relation_id, *, confirmed_by, note)`。`confirmed_by` 必填且语义上记录**实际确认的人**（模型注释 + Skill 红线 + 测试三重强制）；通用 `update_relation` 的可变字段集移除 `confirmation_status`，传入即抛错——Agent 无法通过任何通用通道走私自己的判断。
+- **确认来源持久化**：`confirmed_by` / `confirmed_at` 随关系存储（SCHEMA_VERSION=5，含 v4 库自动迁移）、导出导入保留——审计链是认知记录的一部分。
+- **验证矩阵**：service 边界 4 测试（缺确认人/重复确认/PATCH 走私/持久化）+ HTTP 2 断言 + MCP 两步协议测试 + e2e 两步确认 + 往返保留断言。
+
+### 6.4 Skill 视角反哺的接口补全
 
 P6 写 Skill 与 e2e 的过程暴露并修复了两个 P5 接口缺口（Skill 是接口语言的有效验证器）：
 
-- **MCP `create_relation`**：纪律要求「关系建立需显式确认」，但工具集原先没有建立关系的入口，Agent 无法执行纪律；补充后 `causes` 强制证据、`confirmed_by_user` 显式标志（unconfirmed 为默认，候选保持候选）；
+- **MCP `create_relation` / `confirm_relation`**：纪律要求「关系建立需显式确认」，但工具集原先没有建立关系的入口；补充后创建永远 unconfirmed、确认是单一人-专属步骤（`confirmed_by` 必填记录实际确认人），通用更新通道不再能改 `confirmation_status`；
 - **CLI `gap list`**：api.md 已承诺但实现遗漏，被 e2e 场景抓住；同样补上 `create_event` 的结构化 source（`source_type`/`source_id`），使对话记录与定时产出可审计区分。

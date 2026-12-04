@@ -180,10 +180,15 @@ class InteractiveAgent:
             "relation_type": "responds_to",
             "from_event_id": answer["event_id"],
             "to_event_id": gap["source_event_ids"][0],
-            "confirmed_by_user": True,
             "evidence": ["user explicitly confirmed the answer in chat"],
         })
-        return {"answer": answer, "relation": relation}
+        assert relation["confirmation_status"] == "unconfirmed"
+        confirmed = self.rt.call("confirm_relation", {
+            "relation_id": relation["relation_id"],
+            "confirmed_by": "user:kaiven via chat",
+            "note": "user answered the open question",
+        })
+        return {"answer": answer, "relation": confirmed}
 
     def inspect_gap(self, gap_id: str) -> dict:
         """Skill 4/5: view the gap's evidence before acting."""

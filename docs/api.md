@@ -238,7 +238,8 @@ MCP 层：SDK 会将 `ToolError` 消息包装为 `Error executing tool <name>: {
 | `/health` | GET | 存活 + schema 版本 |
 | `/anchors`、`/anchors/{id}` | POST / GET / 列表 GET | 锚点 |
 | `/events`、`/events/{id}`、`/events/{id}/relations` | POST / GET / GET | 事件与关系 |
-| `/relations`、`/relations/{id}` | POST / GET / GET | 事件关系（含确认状态更新） |
+| `/relations`、`/relations/{id}` | POST / GET / GET | 事件关系（创建永远 unconfirmed；PATCH 只能改 evidence/annotation/source） |
+| `/relations/{id}/confirm` | POST | 人-专属确认步骤：body 必须含 `confirmed_by`（实际确认人）；`confirmation_status` 不再出现在 PATCH 通道 |
 | `/search/events` | POST | SMAS 多维检索（body = SmasQuery 字段） |
 | `/smas/stats` | GET | 索引规模统计 |
 | `/paths`、`/paths/{id}`、`/paths/{id}/versions`、`/paths/{id}/versions/{n}` | POST / GET | 路径与版本快照 |
@@ -260,7 +261,8 @@ HTTP 进程内持有单个长驻 engine 实例；所有写端点经同一进程�
 | `create_event` | **WRITES memory**：原文逐字存储、不可变；修正需 supersede |
 | `get_event` / `search_events` | read-only；search 支持 anchor/type/context 多维 |
 | `create_path` / `update_path` | **WRITES memory**：产生新版本快照，不改历史 |
-| `create_relation` | **WRITES**，需用户显式确认：搜索发现的候选关系不是事实；`causes` 必须附证据（时间先后≠因果）；`confirmed_by_user` 才置 confirmed |
+| `create_relation` | **WRITES**：建立候选关系，**永远 unconfirmed**——工具没有任何捷径直写 confirmed；`causes` 必须附证据（时间先后≠因果） |
+| `confirm_relation` | **WRITES**，**人-专属确认步骤**：仅当用户在对话中显式表态后调用；`confirmed_by` 必填且如实记录实际确认人（如 `user:开文 via chat`）——Agent 自己的判断永远不算用户确认 |
 | `get_path` / `get_path_history` | read-only；可取任意历史版本 |
 | `detect_gaps` | read-only 检测；**auto_resolved NOT the same as 用户已解决** |
 | `get_gap` | read-only：查看证据 + confirmation_question |

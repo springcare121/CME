@@ -163,32 +163,54 @@ def create_mcp_server(db_path: str | None = None) -> FastMCP:
         from_event_id: str,
         to_event_id: str,
         evidence: list[str] | None = None,
-        confirmed_by_user: bool = False,
         annotation: str | None = None,
     ) -> str:
         """Create a directed relation between two existing events
-        (WRITES memory, needs explicit user confirmation).
+        (WRITES memory). The relation is ALWAYS created unconfirmed -
+        a candidate, never a fact.
 
         relation_type: responds_to | logical_support | contradicts | causes.
 
-        Confirmation discipline:
-        - relations found via search are CANDIDATES, not facts;
-        - call this only after the user explicitly confirmed;
-        - ``causes`` additionally requires non-empty evidence - temporal
-          order alone never implies causation;
+        Discipline:
+        - relations found via search are CANDIDATES; presenting them to
+          the user is presentation, not confirmation;
+        - this tool NEVER marks a relation confirmed - your own
+          judgement about plausibility is NOT user confirmation;
+        - promotion to confirmed happens ONLY via confirm_relation,
+          after the user actually confirmed;
+        - ``causes`` requires non-empty evidence - temporal order alone
+          never implies causation;
         - ``supersedes`` is not creatable here (owned by event updates).
-
-        confirmed_by_user=True marks confirmation_status=confirmed; the
-        default keeps it unconfirmed so a later review can promote it.
         """
         return _guard(
             lambda: engine.relations.create_relation(
                 relation_type=relation_type,
                 from_event_id=from_event_id,
                 to_event_id=to_event_id,
-                confirmation_status="confirmed" if confirmed_by_user else "unconfirmed",
                 evidence=evidence,
                 annotation=annotation,
+            )
+        )
+
+    @server.tool()
+    def confirm_relation(
+        relation_id: str,
+        confirmed_by: str,
+        note: str | None = None,
+    ) -> str:
+        """Promote an unconfirmed candidate relation to confirmed
+        (WRITES memory). HUMAN-CONFIRMATION STEP ONLY.
+
+        Call this ONLY after the user explicitly confirmed the relation
+        in the conversation. ``confirmed_by`` must faithfully record who
+        actually confirmed it (e.g. "user:<name> via chat <date>") - an
+        agent's own assessment is never a valid confirmation. Agents
+        that pass their own judgement off as human confirmation corrupt
+        the audit trail of this memory.
+        """
+        return _guard(
+            lambda: engine.relations.confirm(
+                relation_id, confirmed_by=confirmed_by, note=note
             )
         )
 

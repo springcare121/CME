@@ -16,8 +16,9 @@ class EventRelationRepository(BaseRepository):
             """
             INSERT INTO event_relations (
                 relation_id, relation_type, from_event_id, to_event_id,
-                source, confirmation_status, evidence, annotation, created_at, updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                source, confirmation_status, evidence, annotation,
+                confirmed_by, confirmed_at, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 relation.relation_id,
@@ -28,6 +29,8 @@ class EventRelationRepository(BaseRepository):
                 relation.confirmation_status.value,
                 dumps(relation.evidence),
                 relation.annotation,
+                relation.confirmed_by,
+                to_iso_z(relation.confirmed_at) if relation.confirmed_at else None,
                 to_iso_z(relation.created_at),
                 to_iso_z(relation.updated_at),
             ),
@@ -50,7 +53,7 @@ class EventRelationRepository(BaseRepository):
             """
             UPDATE event_relations SET
                 source = ?, confirmation_status = ?, evidence = ?,
-                annotation = ?, updated_at = ?
+                annotation = ?, confirmed_by = ?, confirmed_at = ?, updated_at = ?
             WHERE relation_id = ?
             """,
             (
@@ -58,6 +61,8 @@ class EventRelationRepository(BaseRepository):
                 relation.confirmation_status.value,
                 dumps(relation.evidence),
                 relation.annotation,
+                relation.confirmed_by,
+                to_iso_z(relation.confirmed_at) if relation.confirmed_at else None,
                 to_iso_z(relation.updated_at),
                 relation.relation_id,
             ),
@@ -134,6 +139,8 @@ class EventRelationRepository(BaseRepository):
             confirmation_status=row["confirmation_status"],
             evidence=loads(row["evidence"], []),
             annotation=row["annotation"],
+            confirmed_by=row["confirmed_by"],
+            confirmed_at=parse_dt(row["confirmed_at"]) if row["confirmed_at"] else None,
             created_at=parse_dt(row["created_at"]),
             updated_at=parse_dt(row["updated_at"]),
         )

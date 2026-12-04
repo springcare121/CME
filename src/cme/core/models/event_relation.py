@@ -67,6 +67,12 @@ class EventRelation(BaseModel):
     confirmation_status: ConfirmationStatus = ConfirmationStatus.UNCONFIRMED
     evidence: list[str] = Field(default_factory=list)
     annotation: str | None = None
+    #: Who actually confirmed this relation (a human, e.g. "user:kaiven
+    #: via chat 2026-12-04"). An agent's own judgement must NEVER be
+    #: recorded here - confirmation is a human-only step (spec 3.2.6).
+    confirmed_by: str | None = None
+    #: When the human confirmed it; set by RelationService.confirm().
+    confirmed_at: datetime | None = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -87,9 +93,12 @@ class EventRelation(BaseModel):
             raise ValueError("evidence entries must be unique")
         return value
 
-    @field_validator("created_at", "updated_at", mode="before")
+    @field_validator("created_at", "updated_at", "confirmed_at", mode="before")
     @classmethod
     def _coerce_datetimes(cls, value: object) -> object:
+        # confirmed_at is Optional: None means "not confirmed yet"
+        if value is None:
+            return None
         return coerce_datetime(value)
 
     @model_validator(mode="after")

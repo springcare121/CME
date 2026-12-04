@@ -41,10 +41,12 @@ _IMMUTABLE_FIELDS = frozenset(
         "created_at",
     }
 )
-#: The only fields update_relation may change.
-_UPDATABLE_FIELDS = frozenset(
-    {"confirmation_status", "evidence", "annotation", "source"}
-)
+#: The only fields update_relation may change. Confirmation status is
+#: deliberately NOT here: promoting a candidate to confirmed is a
+#: human-only step with its own single write path (``confirm``), so an
+#: agent cannot smuggle its own judgement through the generic update
+#: channel (spec 3.2.6; v1.0 confirmation boundary).
+_UPDATABLE_FIELDS = frozenset({"evidence", "annotation", "source"})
 
 
 class RelationService:
@@ -174,6 +176,49 @@ class RelationService:
 
     def get_relation(self, relation_id: str) -> EventRelation:
         return self._relations.get_or_fail(relation_id)
+
+    def confirm(
+        self,
+        relation_id: str,
+        *,
+        confirmed_by: str,
+        note: str | None = None,
+    ) -> EventRelation:
+        """Promote a candidate relation to confirmed - HUMAN ONLY.
+
+        The single write path to ``confirmed``. ``confirmed_by`` records
+        who actually confirmed it and is mandatory; an agent's own
+        assessment is never a valid value for it. Rejected relations
+        stay rejected - a human dismissal is not to be overturned by a
+        later confirm call either.
+        """
+        confirmed_by = (confirmed_by or "").strip()
+        if not confirmed_by:
+            raise CMEValidationError(
+                "confirm requires confirmed_by (who actually confirmed "
+                "this relation); an agent's own judgement does not count"
+            )
+        relation = self.get_relation(relation_id)
+        if relation.confirmation_status is not ConfirmationStatus.UNCONFIRMED:
+            raise ConstraintViolationError(
+                "only an unconfirmed relation can be confirmed; current "
+                f"status: {relation.confirmation_status.value}"
+            )
+        data = relation.model_dump()
+        data.update(
+            confirmation_status=ConfirmationStatus.CONFIRMED.value,
+            confirmed_by=confirmed_by,
+            confirmed_at=utc_now(),
+            updated_at=utc_now(),
+        )
+        if note:
+            data["annotation"] = (
+                f"{data['annotation']}; {note}"
+                if data["annotation"] else note
+            )
+        updated = build_model(EventRelation, data)
+        self._relations.update(updated)
+        return updated
 
     def update_relation(self, relation_id: str, **updates: Any) -> EventRelation:
         """Update confirmation status / evidence / annotation / source."""

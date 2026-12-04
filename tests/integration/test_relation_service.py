@@ -25,10 +25,12 @@ def test_create_get_update_roundtrip(seeded):
     assert fetched.relation_type == RelationType.SUPPORTS
     assert fetched.evidence == [e3.event_id]
 
-    confirmed = engine.relations.update_relation(
-        relation.relation_id, confirmation_status="confirmed"
+    confirmed = engine.relations.confirm(
+        relation.relation_id, confirmed_by="user:kaiven via chat"
     )
     assert confirmed.confirmation_status == ConfirmationStatus.CONFIRMED
+    assert confirmed.confirmed_by == "user:kaiven via chat"
+    assert confirmed.confirmed_at is not None
     assert confirmed.annotation == "insight grounded in observation"
 
 
@@ -117,3 +119,66 @@ def test_list_for_event_directions(seeded):
     assert [r.from_event_id for r in incoming] == [e1.event_id]
     with pytest.raises(ReferenceIntegrityError):
         engine.relations.list_relations_for_event("evt_ghost")
+
+
+class TestConfirmationBoundary:
+    """v1.0 confirmation boundary: promoting a candidate to confirmed is
+    a human-only step with a single write path (spec 3.2.6)."""
+
+    def test_generic_update_cannot_touch_confirmation_status(self, seeded):
+        engine, anchor, (e1, e2, e3) = seeded
+        relation = engine.relations.create_relation(
+            relation_type="supports",
+            from_event_id=e2.event_id,
+            to_event_id=e1.event_id,
+        )
+        with pytest.raises(CMEValidationError):
+            engine.relations.update_relation(
+                relation.relation_id, confirmation_status="confirmed"
+            )
+        assert engine.relations.get_relation(
+            relation.relation_id
+        ).confirmation_status is ConfirmationStatus.UNCONFIRMED
+
+    def test_confirm_requires_a_named_human(self, seeded):
+        engine, anchor, (e1, e2, e3) = seeded
+        relation = engine.relations.create_relation(
+            relation_type="supports",
+            from_event_id=e2.event_id,
+            to_event_id=e1.event_id,
+        )
+        with pytest.raises(CMEValidationError):
+            engine.relations.confirm(relation.relation_id, confirmed_by="  ")
+        with pytest.raises(TypeError):
+            engine.relations.confirm(relation.relation_id)
+        assert engine.relations.get_relation(
+            relation.relation_id
+        ).confirmation_status is ConfirmationStatus.UNCONFIRMED
+
+    def test_confirm_twice_is_rejected(self, seeded):
+        engine, anchor, (e1, e2, e3) = seeded
+        relation = engine.relations.create_relation(
+            relation_type="supports",
+            from_event_id=e2.event_id,
+            to_event_id=e1.event_id,
+        )
+        engine.relations.confirm(relation.relation_id, confirmed_by="user:kaiven")
+        with pytest.raises(ConstraintViolationError):
+            engine.relations.confirm(relation.relation_id, confirmed_by="user:kaiven")
+
+    def test_confirmed_by_and_at_persist(self, seeded):
+        engine, anchor, (e1, e2, e3) = seeded
+        relation = engine.relations.create_relation(
+            relation_type="responds_to",
+            from_event_id=e2.event_id,
+            to_event_id=e3.event_id,
+        )
+        engine.relations.confirm(
+            relation.relation_id,
+            confirmed_by="user:kaiven",
+            note="answer accepted in chat",
+        )
+        fetched = engine.relations.get_relation(relation.relation_id)
+        assert fetched.confirmed_by == "user:kaiven"
+        assert fetched.confirmed_at is not None
+        assert fetched.annotation == "answer accepted in chat"
