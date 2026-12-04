@@ -87,16 +87,41 @@ def test_path_nodes_fk_event(seeded):
     )
 
 
-def test_path_nodes_same_event_same_annotation_is_service_enforced(seeded):
-    # SQL UNIQUE cannot express this rule (NULL != NULL), so the raw insert
-    # succeeds - the PathService is the enforcement point (documented split).
+def test_path_nodes_null_annotation_unique_in_db(seeded):
+    # Partial unique index (path_id, event_id) WHERE chain_annotation IS NULL.
     s = seeded
-    s["engine"].database.execute(
+    _reject(
+        s["engine"],
         "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
         ("nd_probe", s["p1"].path_id, s["e1"].event_id, "[]", None, T),
     )
-    assert s["engine"].paths.get_node("nd_probe").event_id == s["e1"].event_id
-    # ...and the service layer rejects the same situation with a typed error:
+
+
+def test_path_nodes_same_annotation_unique_in_db(seeded):
+    # Partial unique index (path_id, event_id, chain_annotation) WHERE NOT NULL.
+    s = seeded
+    _reject(
+        s["engine"],
+        "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
+        ("nd_probe", s["p1"].path_id, s["e1"].event_id, "[]", "dup-annotation", T),
+    )
+    # a different annotation for the same event is still fine...
+    s["engine"].database.execute(
+        "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
+        ("nd_ok", s["p1"].path_id, s["e1"].event_id, "[]", "distinct-annotation", T),
+    )
+    # ...but duplicating that annotation is not.
+    _reject(
+        s["engine"],
+        "INSERT INTO path_nodes VALUES (?,?,?,?,?,?)",
+        ("nd_probe2", s["p1"].path_id, s["e1"].event_id, "[]", "distinct-annotation", T),
+    )
+
+
+def test_path_nodes_service_still_raises_typed_error(seeded):
+    # The service keeps the same rule and reports it as a typed business error
+    # (ConstraintViolationError) before the database is reached.
+    s = seeded
     with pytest.raises(ConstraintViolationError):
         s["engine"].paths.create_node(path_id=s["p1"].path_id, event_id=s["e1"].event_id)
 
@@ -216,6 +241,57 @@ def test_event_relations_unique_triple(seeded):
             T,
         ),
     )
+
+
+def test_event_relations_reverse_direction_allowed(seeded):
+    # A -> B and B -> A are independent facts: the UNIQUE key is
+    # (from, to, relation_type), so the reverse direction must be accepted.
+    s = seeded
+    s["engine"].database.execute(
+        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            "rel_probe",
+            s["relation"].relation_type,
+            s["relation"].to_event_id,
+            s["relation"].from_event_id,
+            "user",
+            "unconfirmed",
+            "[]",
+            None,
+            T,
+            T,
+        ),
+    )
+    row = s["engine"].database.query_one(
+        "SELECT from_event_id, to_event_id FROM event_relations WHERE relation_id='rel_probe'"
+    )
+    assert row[0] == s["relation"].to_event_id
+    assert row[1] == s["relation"].from_event_id
+
+
+def test_event_relations_different_type_allowed(seeded):
+    # Same (from, to) pair with a different relation type is an independent fact.
+    s = seeded
+    s["engine"].database.execute(
+        "INSERT INTO event_relations VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (
+            "rel_probe",
+            "causes",
+            s["relation"].from_event_id,
+            s["relation"].to_event_id,
+            "user",
+            "confirmed",
+            '["evidence"]',
+            None,
+            T,
+            T,
+        ),
+    )
+    count = s["engine"].database.query_one(
+        "SELECT COUNT(*) FROM event_relations WHERE from_event_id=? AND to_event_id=?",
+        (s["relation"].from_event_id, s["relation"].to_event_id),
+    )
+    assert count[0] == 2
 
 
 def test_event_relations_self_loop_rejected_by_db(seeded):

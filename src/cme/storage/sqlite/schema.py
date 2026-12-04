@@ -13,14 +13,21 @@ Design notes:
   creation into it, and reconstructs the list when reading an event -
   one fact, one authoritative location.
 - ``event_relations`` enforces referential integrity (FK to events),
-  triple uniqueness and no self-loops at the database layer.
+  directed-triple uniqueness (``from``, ``to``, ``relation_type``) and
+  no self-loops at the database layer. The same (from, to, type) row
+  cannot repeat, but the reverse direction (to -> from) and any other
+  relation type between the same pair are independent facts and may
+  coexist.
+- ``path_nodes``: the "one interpretation per (path, event)" rule is
+  enforced at the database layer via two partial unique indexes:
+  NULL ``chain_annotation`` allows at most one row per (path, event),
+  non-NULL annotations must be distinct per (path, event). The service
+  keeps the same check to raise a typed, user-friendly error first.
 - ``path_versions`` stores full immutable snapshots; trunk order,
   supplementary nodes and edges are JSON arrays inside the snapshot.
   Membership of nodes inside those JSON arrays cannot be expressed as
   SQLite foreign keys and is therefore validated by the service layer
-  (PathService.add_version); the same applies to the "distinct
-  chain_annotation per (path, event)" rule (SQL UNIQUE treats NULL
-  annotations as distinct).
+  (PathService.add_version).
 - Tables for ``ctx_`` (contexts), ``gap_`` (gap records) and ``imp_``
   (import batches) are reserved for later phases and intentionally not
   created here.
@@ -28,7 +35,7 @@ Design notes:
 
 from __future__ import annotations
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA: tuple[str, ...] = (
     """
@@ -86,11 +93,12 @@ _SCHEMA: tuple[str, ...] = (
         annotation TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE (relation_type, from_event_id, to_event_id),
+        UNIQUE (from_event_id, to_event_id, relation_type),
         CHECK (from_event_id <> to_event_id)
     )
     """,
-    "CREATE INDEX IF NOT EXISTS idx_event_relations_from ON event_relations (from_event_id)",
+    # idx_event_relations_from is covered by the UNIQUE index prefix
+    # (from_event_id, to_event_id); only the reverse lookup needs its own index.
     "CREATE INDEX IF NOT EXISTS idx_event_relations_to ON event_relations (to_event_id)",
     """
     CREATE TABLE IF NOT EXISTS paths (
@@ -115,6 +123,18 @@ _SCHEMA: tuple[str, ...] = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_path_nodes_path ON path_nodes (path_id)",
     "CREATE INDEX IF NOT EXISTS idx_path_nodes_event ON path_nodes (event_id)",
+    # Partial unique indexes: at most one NULL annotation per (path, event);
+    # non-NULL annotations must be distinct per (path, event).
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_path_nodes_null_annot
+        ON path_nodes (path_id, event_id)
+        WHERE chain_annotation IS NULL
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_path_nodes_annot
+        ON path_nodes (path_id, event_id, chain_annotation)
+        WHERE chain_annotation IS NOT NULL
+    """,
     """
     CREATE TABLE IF NOT EXISTS path_versions (
         path_version_id TEXT PRIMARY KEY,

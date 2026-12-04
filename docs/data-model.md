@@ -80,7 +80,7 @@
 - `(relation_type, from, to)` 三元组唯一，重复抛 `DuplicateError`。
 - `unconfirmed` 的关系是"候选事实"（为 P2 SMAS 候选关系预留落点），不计入已确认认知事实。
 
-数据库层强制（event_relations 表）：PK 唯一、`from/to → events` 外键、三元组 UNIQUE、**`CHECK (from_event_id <> to_event_id)` 禁自环**。
+数据库层强制（event_relations 表）：PK 唯一、`from/to → events` 外键、有向三元组 `UNIQUE (from_event_id, to_event_id, relation_type)`（同方向同类型不可重复；**反向关系与不同类型关系是独立事实，可并存**)、`CHECK (from_event_id <> to_event_id)` 禁自环。
 
 ## 5. LogicalPath（路径注册表，规格 3.3）
 
@@ -108,8 +108,10 @@
 
 业务规则：
 - 同一事件可被任意多个节点引用（跨路径、同路径均可）。
-- 同路径内同一事件的两个节点必须 `chain_annotation` 不同（同一解释没有理由出现两次）。
+- 同路径内同一事件的两个节点必须 `chain_annotation` 不同（同一解释没有理由出现两次）。服务层抛 `ConstraintViolationError`；数据库层通过**两个部分唯一索引**兜底：`(path_id, event_id) WHERE chain_annotation IS NULL`（NULL 解释至多一个）与 `(path_id, event_id, chain_annotation) WHERE chain_annotation IS NOT NULL`（非 NULL 解释必须互异）。
 - 节点进入任一版本快照后 `chain_annotation` 冻结（快照必须稳定）。
+
+数据库层强制（path_nodes 表）：PK 唯一、`path_id → paths` 外键、`event_id → events` 外键、上述两个部分唯一索引。
 
 ## 7. PathVersion 与 PathEdge（路径版本快照，规格 3.4）
 
